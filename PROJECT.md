@@ -167,7 +167,7 @@ a contract.
 | `VehicleAudioController.js` (267) | reads physics once per frame, feeds all layers; owns perspective, gear events, load |
 | `EngineAudio.js` (392) | four RPM layers (idle/low/mid/high) crossfaded by RPM |
 | `ExhaustAudio.js` (101) | tailpipe note + overrun burble, independently mutable |
-| `TransmissionAudio.js` (161) | shift thunk, gear whine, diff whine, shaft rumble, clutch slip |
+| `TransmissionAudio.js` (207) | shift thunk, ratio-driven gear whine, LT230 range clunk, diff whine, shaft rumble, clutch slip |
 | `TireAudio.js` (244) | one panned voice per wheel, chosen by contact surface |
 | `SuspensionAudio.js` (169) | compression/rebound one-shots + cabin creak + rattle beds |
 | `CollisionAudio.js` (174) | impact sized by normal impulse; separate scrape layer |
@@ -543,7 +543,7 @@ Order of ownership for "how it looks": `QualityManager` (tier) →
   0.5 day / 0.22 night.
 - Day cycle phases (dawn/golden/overcast/night) blend sun colour/intensity,
   hemisphere, fog, exposure and bloom strength. Campfires are point lights with
-  flicker + ember billboards; `setHeadlights` adds spots, cones and lamp faces;
+  flicker + ember billboards; `setHeadlights` adds spots and lamp faces (no beam geometry);
   photo mode (`P`) free-fly + DOF + watermark.
 
 ### 8.2 Post chain
@@ -895,13 +895,16 @@ synchromesh, so it lives on the controller and its own control (`Shift`, the
 HUD RANGE switch, the mobile `4H/L` chip). `toggleRange()` passes through
 neutral, refuses above 1.5 m/s, and resumes the selected gear in the new range.
 The HUD keeps the two apart: the gate carries gears, the switch carries range.
+A selection the interlocks refuse — reverse above 2 m/s, a range change above
+1.5 m/s — leaves the gate and the range where they were and says why: the toast
+carries the reason and the control flashes rust, so a refusal never reads as a
+dead button. `setGear` returns `{ ok, reason, id }` for exactly this.
 
 Desktop draws an eight-slot gate (R/N/A on the cross rail, 1–5 down the right
 rail). The touch cockpit drops the rail metaphor for a flat pad: the same eight
-targets as real buttons in two columns at a 140 px panel, 60×44 px each, in the
-same R/N/A/1–5 order. The rail could not get there — the single-rail version at
-96 px gave 14×10 px, and scaling it only traded width for height instead of
-reaching a thumb target.
+targets as real buttons in two columns at a 140 px panel, 60×44 px each. The
+rail could not get there — the single-rail version at 96 px gave 14×10 px, and
+scaling it only traded width for height instead of reaching a thumb target.
 
 **R380/LT230 (`src/DefenderDrivetrain.js`) is the ratio source.** A pure
 controller holds the Defender's real drivetrain: R380 forward ratios
@@ -1196,7 +1199,8 @@ One `AudioContext`, one bus tree (`engine`, `drivetrain`, `tyres`, `mechanical`,
   intake honk → hard/thin top end).
 - Tyres: one panned voice per wheel, gated on real contact, per-surface character
   (asphalt, gravel, dirt, mud, wet mud, grass, snow, ice, rocks, water).
-- Transmission: shift thunk sized by torque, gear whine by speed/gear, diff whine
+- Transmission: shift thunk sized by torque, gear whine from the engaged ratio
+  (so 4H and 4L differ and neutral is silent), an LT230 range clunk, diff whine
   under load, shaft rumble, clutch slip.
 - Suspension: separate compression/rebound one-shots, cabin creak, equipment rattle.
 - Collisions: impulse-driven impact body/tick sets + continuous scrape layer.
