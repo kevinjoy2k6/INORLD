@@ -133,7 +133,8 @@ a contract.
 | `WorldAtlas.js` | 316 | `WORLD_SCALE`, `WORLD`, `REGIONS`, `regionAt()`, `ROADS`, `roadLength()`, `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS` |
 | `TerrainSystem.js` | ~2597 | `mulberry32`, `makeNoise2D`, `fbm`, `BIOME`, `BIOMES`, `TerrainSystem` — heightfield, ground chunks, biome/prop scatter, LOD, collider streaming, foliage, water plane |
 | `ProvingGround.js` | 714 | `PROVING_GROUND`, `ZONES`, `zoneById`, `zoneAt`, `shapeProvingGround`, `resolveDatum`, `spawnPoint`, `auditProvingGround`, `createProvingProps`, `createProvingBench`, `createProvingHud` |
-| `OffroadVehicle.js` | ~1173 | `PHYS_GROUPS`, `SURFACES`, `OffroadVehicle`; also re-exports `VEHICLE_TUNE`, `VEHICLE_ACCESSORIES`, `VEHICLE_GEARS` |
+| `OffroadVehicle.js` | ~1260 | `PHYS_GROUPS`, `SURFACES`, `OffroadVehicle`; also re-exports `VEHICLE_TUNE`, `VEHICLE_ACCESSORIES`, `VEHICLE_GEARS` |
+| `DefenderDrivetrain.js` | 255 | `R380_FORWARD`, `R380_REVERSE`, `LT230_RATIOS`, `DRIVETRAIN_GEARS`, `DRIVETRAIN_RANGES`, `DRIVETRAIN_TIMING`, `DefenderDrivetrain` — pure R380/LT230 ratio and clutch state machine, no engine model |
 | `VehicleMeshBuilder.js` | 1299 | `PAINT_COLORS`, `PAINT_ORDER`, `PSI_RANGE`, `tireDeflation`, `effectiveTireRadius`, `ACCESSORIES`, `ACCESSORY_ORDER`, `VehicleMeshBuilder` (including static-body merge) |
 | `TrailerRig.js` | 680 | `TrailerRig` (+ `TRAILER_TUNE`) |
 | `CameraController.js` | 504 | `CAMERA_MODE`, `CAMERA_MODE_LABEL`, `CAMERA_MODE_SHORT`, `FOCUS_MODE`, `FOCUS_LABEL`, `CameraController` |
@@ -852,7 +853,7 @@ but never the body that starts it.
 | `wheelBase` | 2.84 m | `trackWidth` | 1.72 m |
 | `throttleRamp` | 0.55 s | `chassisOffsetY` | 0.06 |
 | `maxSteerLowSpeed` | 0.56 rad | `maxSteerHighSpeed` | 0.2 rad |
-| `steerRate` | 3.4 | `finalDrive` | 4.1 |
+| `steerRate` | 3.4 | `finalDrive` | 3.54 |
 | `drivetrainEfficiency` | 0.88 | `idleRpm` / `maxRpm` | 780 / 4400 |
 | `maxBrakeTorque` | 2400 | `handbrakeTorque` | 3600 |
 | `slipStiffness` | 6.2 | `lateralStiffness` | 1.3 |
@@ -884,9 +885,41 @@ is the raw ray and therefore full of facet steps.
 
 ### 10.3 Gears
 
-`GEAR_ORDER = ['L-', 'L', 'L+', 'AUTO', 'H', 'R']` (re-exported as
-`VEHICLE_GEARS`). `Shift` toggles high/low range; `Q`/`E` and the HUD gate move
-through the order. The HUD gear strip shows `R / N / A / H / L- / L / L+`.
+`GEAR_GATE = ['R', 'N', '1', '2', '3', '4', '5']` (re-exported as
+`VEHICLE_GEARS`). `Q`/`[`/`]` walk the gate, `N` selects neutral, and the HUD
+gate shows `R / N / A / 1–5`. `A` is the torque-converter automatic: a mode,
+not a gear, that shifts itself across the same five ratios with no clutch gap.
+
+**The transfer range is not a gear.** `4H`/`4L` is an LT230 with no
+synchromesh, so it lives on the controller and its own control (`Shift`, the
+HUD RANGE switch, the mobile `4H/L` chip). `toggleRange()` passes through
+neutral, refuses above 1.5 m/s, and resumes the selected gear in the new range.
+The HUD keeps the two apart: the gate carries gears, the switch carries range.
+
+Desktop draws an eight-slot gate (R/N/A on the cross rail, 1–5 down the right
+rail). The touch cockpit gets a compact two-column gate instead — the same
+eight targets in a 120×162 viewBox at a 140 px panel, 33×25 px per slot; the
+single-rail version at 96 px gave 14×10 px, which is not a thumb target.
+
+**R380/LT230 (`src/DefenderDrivetrain.js`) is the ratio source.** A pure
+controller holds the Defender's real drivetrain: R380 forward ratios
+`4.39 / 2.47 / 1.53 / 1.00 / 0.77`, reverse `−4.09`, LT230 `4H = 1.222` /
+`4L = 3.321`, plus engagement timing (`0.35 s`) and the reverse/range
+interlocks. It owns no torque, no boost, no anti-stall and no final drive —
+only `ratio` and `driveScale` (1 when the driveline is closed, 0 in neutral or
+mid-shift). `_updateEngine()` reads `ratio × TUNE.finalDrive` and multiplies
+the force expression by `driveScale`, which gates propulsion and engine braking
+together; `gearbox.update(dt)` runs inside the fixed step, never on a render
+clock. `TUNE.finalDrive` is `3.54`, which puts `4H` first and fifth within 4 %
+of the old `L`/`H` overall ratios so the tuned 4.2 L curve stays valid; `4L`
+first is 1.97× the deepest ratio the truck had before.
+
+`gearLabel` follows the lever (`4H3`, `A3`, `N`, `R`) while the force side uses
+the engaged ratio, so a 0.35 s shift reads correctly on the HUD the moment it
+is selected. The old six-slot ids (`L-`, `L`, `L+`, `H`, `AUTO`) are still
+mapped so a stale button or saved control scheme cannot select nothing. The
+legacy `#gear-grid` panel and the touch `4H/L` chip were migrated to the new
+ids in the same change. Validate with `node tests/defender-drivetrain.test.mjs`.
 
 ### 10.4 Surfaces (`SURFACES`)
 
@@ -963,10 +996,10 @@ collision-aware framing. Photo mode takes the camera over entirely.
 | `S` / `↓` | brake / reverse |
 | `A` / `D` / `←` / `→` | steer (analog-shaped, self-centring) |
 | `Space` | handbrake (hold) |
-| `Q` / `[` | gear down |
-| `]` | gear up |
-| `Shift` | toggle high/low range |
-| `N` | toggle 4WD |
+| `Q` / `[` | gear down the gate (`R`, `N`, `1`–`5`) |
+| `]` | gear up the gate |
+| `Shift` | toggle LT230 range `4H`/`4L` — stopped, through neutral |
+| `N` | neutral (the LT230 is permanent 4WD; there is no 2WD to toggle) |
 | `G` | toggle diff lock |
 | `Z` / `X` | tyre pressure +2 / −2 PSI |
 | `R` | unhitch + reset vehicle |

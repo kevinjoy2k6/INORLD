@@ -311,34 +311,52 @@ export class ExpeditionHUD {
    */
   _buildGate(mount, compact) {
     // Desktop keeps the gate metaphor: a cross rail to R/N/A and five gears
-    // down one rail.
-    const slots = [
-      { id: 'R', cx: 26, cy: 24 },
-      { id: 'N', cx: 80, cy: 24 },
-      { id: 'AUTO', cx: 134, cy: 24, label: 'A' },
-      { id: '1', cx: 134, cy: 50 },
-      { id: '2', cx: 134, cy: 74 },
-      { id: '3', cx: 134, cy: 98 },
-      { id: '4', cx: 134, cy: 122 },
-      { id: '5', cx: 134, cy: 146 },
-    ];
+    // down one rail. A thumb corner cannot afford that much height, so the
+    // compact gate uses two wide columns instead — same eight targets, roughly
+    // double the tappable area, and a squarer panel beside the pedals.
+    const slots = compact
+      ? [
+        { id: 'R', cx: 30, cy: 24 },
+        { id: 'N', cx: 90, cy: 24 },
+        { id: 'AUTO', cx: 30, cy: 62, label: 'A' },
+        { id: '1', cx: 90, cy: 62 },
+        { id: '2', cx: 30, cy: 100 },
+        { id: '3', cx: 90, cy: 100 },
+        { id: '4', cx: 30, cy: 138 },
+        { id: '5', cx: 90, cy: 138 },
+      ]
+      : [
+        { id: 'R', cx: 26, cy: 24 },
+        { id: 'N', cx: 80, cy: 24 },
+        { id: 'AUTO', cx: 134, cy: 24, label: 'A' },
+        { id: '1', cx: 134, cy: 50 },
+        { id: '2', cx: 134, cy: 74 },
+        { id: '3', cx: 134, cy: 98 },
+        { id: '4', cx: 134, cy: 122 },
+        { id: '5', cx: 134, cy: 146 },
+      ];
+
+    const rectW = compact ? 34 : 28;
+    const rectH = compact ? 26 : 20;
 
     const rects = slots
       .map(
         (slot) => `
         <g class="xh-gate-slot" data-xh-slot="${slot.id}" data-cx="${slot.cx}" data-cy="${slot.cy}">
-          <rect x="${slot.cx - 14}" y="${slot.cy - 10}" width="28" height="20" rx="5"/>
+          <rect x="${slot.cx - rectW / 2}" y="${slot.cy - rectH / 2}" width="${rectW}" height="${rectH}" rx="5"/>
           <text x="${slot.cx}" y="${slot.cy + 0.5}">${slot.label || slot.id}</text>
         </g>`,
       )
       .join('');
 
-    const rails = `
+    const rails = compact
+      ? ''
+      : `
         <path class="xh-gate-track" d="M26 24 H134" />
         <path class="xh-gate-track" d="M134 24 V146" />`;
 
     mount.innerHTML = `
-      <svg class="xh-gate-svg" viewBox="0 0 160 160" aria-label="Gear shift gate">
+      <svg class="xh-gate-svg" viewBox="0 0 ${compact ? 120 : 160} ${compact ? 162 : 160}" aria-label="Gear shift gate">
         ${rails}
         ${rects}
         <g class="xh-gate-knob" data-xh-gate-knob>

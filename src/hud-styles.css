@@ -1431,8 +1431,10 @@ body.xh-steer-arrows .xh-wheel {
     height: calc(86px * var(--xh-touch-scale));
   }
 
+  /* Two columns of wide slots: at 96px the old single rail gave 14x10px
+     targets, which is not a thumb target. 140px and a squarer viewBox is. */
   .xh-mobile-gate {
-    width: calc(96px * var(--xh-touch-scale));
+    width: calc(140px * var(--xh-touch-scale));
     padding: 5px 6px;
   }
 
@@ -1441,7 +1443,7 @@ body.xh-steer-arrows .xh-wheel {
   }
 
   .xh-mobile-gate .xh-gate-svg {
-    max-height: 118px;
+    max-height: 158px;
   }
 
   .xh-wheel {
