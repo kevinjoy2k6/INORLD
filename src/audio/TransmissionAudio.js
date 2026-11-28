@@ -80,13 +80,43 @@ export class TransmissionAudio {
     return this._duck;
   }
 
-  /** Called by the controller when the gearbox actually changes gear. */
-  onShift({ from = null, to = null, gearIndex = 1, load = 0 } = {}) {
+  /** Called by the controller when the driver selects a gear or a range. */
+  onShift({ from = null, to = null, gearIndex = 1, load = 0, kind = 'gear' } = {}) {
     if (!this.ctx) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
     if (now - this._shiftAt < 0.18) return;
     this._shiftAt = now;
+
+    // The LT230 has no synchromesh and no clutch, so a range change is the lever
+    // going through neutral and landing: one heavy, low clunk rather than the
+    // light selector/synchro pair a gear shift makes.
+    if (kind === 'range') {
+      this._duck = Math.max(this._duck, 0.5 + Math.min(0.2, load * 0.3));
+
+      const thump = ctx.createOscillator();
+      thump.type = 'sine';
+      thump.frequency.setValueAtTime(116, now);
+      thump.frequency.exponentialRampToValueAtTime(38, now + 0.26);
+      const thumpGain = ctx.createGain();
+      oneShotEnvelope(thumpGain, now, 0.5, 0.006, 0.3);
+      thump.connect(thumpGain).connect(this.mixer.busInputs.drivetrain);
+      thump.start(now);
+      thump.stop(now + 0.34);
+
+      const clank = this.mixer.noise(now);
+      const clankBand = ctx.createBiquadFilter();
+      clankBand.type = 'bandpass';
+      clankBand.frequency.value = 520;
+      clankBand.Q.value = 1.1;
+      const clankGain = ctx.createGain();
+      oneShotEnvelope(clankGain, now + 0.004, 0.2, 0.004, 0.22);
+      clank.connect(clankBand).connect(clankGain).connect(this.mixer.busInputs.drivetrain);
+      this.mixer.track(clank, now + 0.3);
+
+      this._lastGear = to ?? gearIndex;
+      return;
+    }
 
     // A shift under load is a bang; a shift off throttle is a click.
     const strength = 0.45 + Math.min(0.55, load);
@@ -129,16 +159,31 @@ export class TransmissionAudio {
     // Torque cut recovers over roughly a third of a second.
     this._duck = Math.max(0, this._duck - dt * 3.2);
 
-    // Gear-mesh whine: road speed sets pitch, gear sets level. Reverse is the
-    // loudest because the gears are straight-cut.
-    const reverse = typeof s.gearLabel === 'string' && /r/i.test(s.gearLabel.slice(0, 1));
-    const gearIdx = Number.isFinite(s.gearIndex) ? s.gearIndex : 1;
-    const gearLevel = reverse ? 0.9 : Math.max(0.08, 0.32 - gearIdx * 0.045);
+    // Gear-mesh whine comes from the driven gears, so it needs the engaged ratio:
+    // 4L first is 15x 5th and a single `speed * constant` cannot say that.
+    // `connected` is the controller's clutch state, which is what stops a
+    // coasting truck whining in neutral — nothing is driving those gears.
+    const reverse = s.engagedGear === 'R' || (typeof s.gearLabel === 'string' && /^r/i.test(s.gearLabel));
+    const meshRatio = Number.isFinite(s.ratio) ? Math.abs(s.ratio) : null;
+    const connected = s.connected == null ? true : !!s.connected;
+    // 4H first (5.36:1) is the note the old whine was tuned around, so the
+    // reference keeps everything else in its existing range; the level runs
+    // logarithmically because the ratios are a geometric ladder.
+    const REF_RATIO = 5.36;
+    const lowGear = meshRatio === null
+      ? 0.5
+      : Math.max(0, Math.min(1, Math.log(meshRatio / 0.94) / Math.log(15.5)));
+    const gearLevel = reverse ? 0.9 : 0.08 + 0.2 * lowGear;
     const speedFactor = Math.min(1, speed / 26);
-    smoothParam(this.whineGain.gain, driving ? gearLevel * speedFactor * 0.05 : 0, now, 0.12);
+    const whineOn = driving && connected;
+    smoothParam(this.whineGain.gain, whineOn ? gearLevel * speedFactor * 0.05 : 0, now, 0.12);
+    // Input-shaft speed is road speed x ratio, so the pitch tracks the mesh and
+    // not just the wheels: 30 km/h in 4L first is a different note to 30 km/h in
+    // 4H fifth. Capped so a crawl in low range cannot shriek.
+    const meshSpeed = meshRatio === null ? speed : speed * (meshRatio / REF_RATIO);
     smoothParam(
       this.whineOsc.frequency,
-      (reverse ? 300 : 150) + speed * (reverse ? 46 : 30) + gearIdx * 12,
+      (reverse ? 300 : 150) + Math.min(900, meshSpeed * (reverse ? 46 : 30)),
       now,
       0.1,
     );
@@ -153,7 +198,9 @@ export class TransmissionAudio {
     smoothParam(this.shaftGain.gain, driving ? shaft * 0.035 : 0, now, 0.2);
 
     // Clutch slip: moving off from rest with throttle down.
-    const slipTarget = driving && speed < 4.5 && s.throttle > 0.15 ? Math.min(1, s.throttle) * (1 - speed / 4.5) : 0;
+    // No clutch slip through an open driveline: a throttle blip in neutral is
+    // the engine, not a clutch taking up drive.
+    const slipTarget = driving && connected && speed < 4.5 && s.throttle > 0.15 ? Math.min(1, s.throttle) * (1 - speed / 4.5) : 0;
     this._clutch += (slipTarget - this._clutch) * Math.min(1, dt * 6);
     smoothParam(this.clutchGain.gain, this._clutch * 0.05, now, 0.1);
   }

@@ -58,6 +58,7 @@ export class VehicleAudioController {
     this.weather = 'clear';
 
     this._prevGear = null;
+    this._prevRange = null;
     this._perspectiveTarget = 0;
     this._lastThrottle = 0;
     this._ready = false;
@@ -196,19 +197,39 @@ export class VehicleAudioController {
     const rpmPct = clamp01(num(t.rpmPct, 0));
     const speedMs = Math.abs(num(t.speedKmh, 0)) / 3.6;
 
+    // The gate index is a control-surface position, not a gear. With a five-speed
+    // and a transfer case it says nothing about what the driveline is doing, so
+    // the engaged gear, the range and the ratio come from the controller.
+    const drivetrain = t.drivetrain || null;
+    const engagedGear = typeof drivetrain?.gear === 'string' ? drivetrain.gear : null;
+    const selectedGear = typeof drivetrain?.targetGear === 'string' ? drivetrain.targetGear : engagedGear;
+    const range = drivetrain?.range ?? (typeof t.range === 'string' ? t.range : null);
+    const ratio = Number.isFinite(drivetrain?.ratio) ? drivetrain.ratio : null;
+    const connected = drivetrain ? !!drivetrain.connected : null;
     const gearIndex = Number.isFinite(vehicle.gearIndex) ? vehicle.gearIndex : 1;
     const gearLabel = typeof t.gear === 'string' ? t.gear : String(gearIndex);
-    const gearChanged = this._prevGear !== null && this._prevGear !== gearIndex;
+    // A shift is announced when the driver selects, so a Q/] shift and the HUD
+    // tap land at the same moment the explicit clunk does; the whine below only
+    // follows the engaged ratio, which is when the gears actually mesh.
+    const gearKey = selectedGear ?? gearIndex;
+    const gearChanged = this._prevGear !== null && this._prevGear !== gearKey;
+    const rangeChanged = this._prevRange !== null && range !== null && this._prevRange !== range;
 
     // Torque cut from a shift is subtracted from load for the engine note, which
     // is what makes a shift audible as a dip rather than a click.
     const shiftCut = this.transmission.shiftCut;
     const load = clamp01((throttle * 0.62 + rpmPct * 0.55) * (1 - shiftCut));
 
-    if (gearChanged) {
-      this.transmission.onShift({ to: gearIndex, gearIndex, load });
+    // Range first: on the frame a range change lands the gear is unchanged, so
+    // the two events never substitute for one another.
+    if (rangeChanged) {
+      this.transmission.onShift({ from: this._prevRange, to: range, gearIndex, load, kind: 'range' });
     }
-    this._prevGear = gearIndex;
+    if (gearChanged) {
+      this.transmission.onShift({ to: gearKey, gearIndex, load, kind: 'gear' });
+    }
+    this._prevGear = gearKey;
+    this._prevRange = range;
 
     // Chassis roll and pitch, from the body's own orientation.
     const q = vehicle.body.quaternion;
@@ -264,6 +285,11 @@ export class VehicleAudioController {
       gearIndex,
       gearLabel,
       gearChanged,
+      range,
+      rangeChanged,
+      engagedGear,
+      ratio,
+      connected,
       slip,
       omega,
       comp,
