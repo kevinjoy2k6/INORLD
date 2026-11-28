@@ -897,9 +897,11 @@ neutral, refuses above 1.5 m/s, and resumes the selected gear in the new range.
 The HUD keeps the two apart: the gate carries gears, the switch carries range.
 
 Desktop draws an eight-slot gate (R/N/A on the cross rail, 1–5 down the right
-rail). The touch cockpit gets a compact two-column gate instead — the same
-eight targets in a 120×162 viewBox at a 140 px panel, 33×25 px per slot; the
-single-rail version at 96 px gave 14×10 px, which is not a thumb target.
+rail). The touch cockpit drops the rail metaphor for a flat pad: the same eight
+targets as real buttons in two columns at a 140 px panel, 60×44 px each, in the
+same R/N/A/1–5 order. The rail could not get there — the single-rail version at
+96 px gave 14×10 px, and scaling it only traded width for height instead of
+reaching a thumb target.
 
 **R380/LT230 (`src/DefenderDrivetrain.js`) is the ratio source.** A pure
 controller holds the Defender's real drivetrain: R380 forward ratios

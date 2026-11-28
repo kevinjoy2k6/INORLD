@@ -1431,8 +1431,8 @@ body.xh-steer-arrows .xh-wheel {
     height: calc(86px * var(--xh-touch-scale));
   }
 
-  /* Two columns of wide slots: at 96px the old single rail gave 14x10px
-     targets, which is not a thumb target. 140px and a squarer viewBox is. */
+  /* A flat pad on touch: the rail metaphor cannot reach a 44px target in a
+     thumb corner, so the cockpit gets eight real buttons instead. */
   .xh-mobile-gate {
     width: calc(140px * var(--xh-touch-scale));
     padding: 5px 6px;
@@ -1442,8 +1442,30 @@ body.xh-steer-arrows .xh-wheel {
     display: none;
   }
 
-  .xh-mobile-gate .xh-gate-svg {
-    max-height: 158px;
+  .xh-gate-pad {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+
+  .xh-gate-key {
+    min-height: 44px;
+    padding: 0;
+    border: 1px solid var(--xh-line);
+    border-radius: 8px;
+    background: rgba(244, 239, 230, 0.05);
+    color: var(--xh-cream-dim);
+    font-family: var(--xh-mono);
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .xh-gate-key.on {
+    border-color: var(--xh-amber);
+    background: var(--xh-amber-dim);
+    color: var(--xh-amber);
   }
 
   .xh-wheel {
