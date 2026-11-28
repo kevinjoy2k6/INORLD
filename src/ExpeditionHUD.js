@@ -192,7 +192,7 @@ export class ExpeditionHUD {
       <!-- ================= BOTTOM CENTER: DRIVETRAIN ================= -->
       <div id="xh-drivetrain" class="xh-panel">
         <div class="xh-switch-row">
-          <button class="xh-btn xh-switch sage" type="button" data-xh-switch="awd"><span class="xh-dot"></span>4WD<kbd>N</kbd></button>
+          <button class="xh-btn xh-switch sage" type="button" data-xh-switch="range"><span class="xh-dot"></span><span data-xh-range-label>4H</span><kbd>⇧</kbd></button>
           <button class="xh-btn xh-switch" type="button" data-xh-switch="diff"><span class="xh-dot"></span>DIFF<kbd>G</kbd></button>
           <button class="xh-btn xh-switch rust" type="button" data-xh-switch="winch"><span class="xh-dot"></span>WINCH<kbd>F</kbd></button>
           <button class="xh-btn xh-switch" type="button" data-xh-switch="hitch"><span class="xh-dot"></span>TRAILER<kbd>T</kbd></button>
@@ -273,7 +273,7 @@ export class ExpeditionHUD {
       </div>
       <div class="xh-touch-right">
         <div class="xh-quick-drawer">
-          <button class="xh-btn sage" type="button" data-xh-quick="awd">4WD</button>
+          <button class="xh-btn sage" type="button" data-xh-quick="range">4H/L</button>
           <button class="xh-btn" type="button" data-xh-quick="diff">DIFF</button>
           <span class="xh-psi-chip" data-xh-psi-chip>22 PSI</span>
           <button class="xh-btn" type="button" data-xh-quick="psi-">PSI−</button>
@@ -301,52 +301,62 @@ export class ExpeditionHUD {
     this.refs = this._collectRefs();
   }
 
-  /** Shared SVG gate builder so desktop and mobile share one visual language. */
+  /**
+   * Shared SVG gate builder so desktop and mobile share one visual language.
+   *
+   * A Defender gate is R, N, then five gears down one rail; the transfer range
+   * is not on it at all, because an LT230 range is a separate lever with its
+   * own interlock. `A` sits on the cross rail beside N so the automatic mode is
+   * still one tap away.
+   */
   _buildGate(mount, compact) {
+    // Desktop keeps the gate metaphor: a cross rail to R/N/A and five gears
+    // down one rail.
     const slots = [
-      { id: 'R', cx: 30, cy: 28 },
-      { id: 'AUTO', cx: 80, cy: 28, label: 'A' },
-      { id: 'H', cx: 130, cy: 28 },
-      { id: 'L-', cx: 130, cy: 64, low: true },
-      { id: 'L', cx: 130, cy: 92, low: true },
-      { id: 'L+', cx: 130, cy: 120, low: true },
+      { id: 'R', cx: 26, cy: 24 },
+      { id: 'N', cx: 80, cy: 24 },
+      { id: 'AUTO', cx: 134, cy: 24, label: 'A' },
+      { id: '1', cx: 134, cy: 50 },
+      { id: '2', cx: 134, cy: 74 },
+      { id: '3', cx: 134, cy: 98 },
+      { id: '4', cx: 134, cy: 122 },
+      { id: '5', cx: 134, cy: 146 },
     ];
 
     const rects = slots
       .map(
         (slot) => `
-        <g class="xh-gate-slot${slot.low ? ' xh-slot-low' : ''}" data-xh-slot="${slot.id}" data-cx="${slot.cx}" data-cy="${slot.cy}">
-          <rect x="${slot.cx - 15}" y="${slot.cy - 11}" width="30" height="22" rx="5"/>
+        <g class="xh-gate-slot" data-xh-slot="${slot.id}" data-cx="${slot.cx}" data-cy="${slot.cy}">
+          <rect x="${slot.cx - 14}" y="${slot.cy - 10}" width="28" height="20" rx="5"/>
           <text x="${slot.cx}" y="${slot.cy + 0.5}">${slot.label || slot.id}</text>
         </g>`,
       )
       .join('');
 
+    const rails = `
+        <path class="xh-gate-track" d="M26 24 H134" />
+        <path class="xh-gate-track" d="M134 24 V146" />`;
+
     mount.innerHTML = `
-      <svg class="xh-gate-svg" viewBox="0 0 160 ${compact ? 150 : 150}" aria-label="Gear shift gate">
-        <path class="xh-gate-track" d="M30 28 H130" />
-        <path class="xh-gate-track" d="M80 28 V86" />
-        <path class="xh-gate-track" d="M130 28 V120" />
-        <g class="xh-xh-slot-auto" data-xh-slot-auto>
-          <path class="xh-gate-track" d="M80 86 V112" opacity="0.4"/>
-        </g>
+      <svg class="xh-gate-svg" viewBox="0 0 160 160" aria-label="Gear shift gate">
+        ${rails}
         ${rects}
-        <g class="xh-gate-slot xh-slot-a" data-xh-slot="AUTO" data-cx="80" data-cy="86" style="display:none">
-          <rect x="65" y="75" width="30" height="22" rx="5"/>
-          <text x="80" y="86.5">A</text>
-        </g>
         <g class="xh-gate-knob" data-xh-gate-knob>
           <circle cx="30" cy="28" r="7"/>
         </g>
       </svg>
-      <div class="xh-gate-hint">TAP A SLOT · Q / E / [ ] · SHIFT = RANGE</div>
+      <div class="xh-gate-hint">TAP A GEAR · [ ] SHIFT · SHIFT = RANGE</div>
     `;
+
+    const pos = {};
+    for (const slot of slots) pos[slot.id] = [slot.cx, slot.cy];
+
     return {
       mount,
       slots: Array.from(mount.querySelectorAll('[data-xh-slot]')),
       knob: mount.querySelector('[data-xh-gate-knob]'),
       sub: mount,
-      pos: { R: [30, 28], AUTO: [80, 28], H: [130, 28], 'L-': [130, 64], L: [130, 92], 'L+': [130, 120] },
+      pos,
     };
   }
 
@@ -382,7 +392,8 @@ export class ExpeditionHUD {
       burn: q('[data-xh-burn]'),
       fuelBar: q('[data-xh-fuel-bar]'),
       winchBar: q('[data-xh-winch-bar]'),
-      swAwd: q('[data-xh-switch="awd"]'),
+      swRange: q('[data-xh-switch="range"]'),
+      rangeLabel: q('[data-xh-range-label]'),
       swDiff: q('[data-xh-switch="diff"]'),
       swWinch: q('[data-xh-switch="winch"]'),
       swHitch: q('[data-xh-switch="hitch"]'),
@@ -478,7 +489,12 @@ export class ExpeditionHUD {
     }
 
     /* ---- drivetrain switches ---- */
-    this._onClick('[data-xh-switch="awd"]', () => this.toast(this.vehicle.toggleAWD() ? '4WD ENGAGED' : '2WD REAR DRIVE'));
+    this._onClick('[data-xh-switch="range"]', () => {
+      const result = this.vehicle.toggleRange();
+      this.toast(result.ok
+        ? `${result.range} ${result.range === '4L' ? 'LOW RANGE' : 'HIGH RANGE'}`
+        : result.reason === 'moving' ? 'STOP TO CHANGE RANGE' : String(result.reason || 'RANGE REFUSED').toUpperCase());
+    });
     this._onClick('[data-xh-switch="diff"]', () => this.toast(this.vehicle.toggleDiffLock() ? 'DIFF LOCK ON' : 'DIFF LOCK OFF'));
     this._onClick('[data-xh-switch="winch"]', () => this._toggleWinch());
     this._onClick('[data-xh-switch="hitch"]', () => {
@@ -537,7 +553,7 @@ export class ExpeditionHUD {
   }
 
   _selectGear(id) {
-    const labels = { 'L-': 'L−', L: 'L', 'L+': 'L+', AUTO: 'AUTO', H: 'HIGH', R: 'REVERSE' };
+    const labels = { N: 'NEUTRAL', R: 'REVERSE', AUTO: 'AUTOMATIC', 1: '1ST', 2: '2ND', 3: '3RD', 4: '4TH', 5: '5TH' };
     this.vehicle.setGear(id);
     this.audio?.clunk?.(0.7);
     this.toast(`GEAR ${labels[id] || id}`);
@@ -700,8 +716,10 @@ export class ExpeditionHUD {
     for (const button of this.touch.querySelectorAll('[data-xh-quick]')) {
       button.addEventListener('click', () => {
         const action = button.dataset.xhQuick;
-        if (action === 'awd') {
-          button.classList.toggle('on', this.vehicle.toggleAWD());
+        if (action === 'range') {
+          const result = this.vehicle.toggleRange();
+          if (!result.ok) this.toast(result.reason === 'moving' ? 'STOP TO CHANGE RANGE' : 'RANGE REFUSED');
+          button.classList.toggle('on', this.vehicle.range === '4L');
         } else if (action === 'diff') {
           button.classList.toggle('on', this.vehicle.toggleDiffLock());
         } else if (action === 'psi-') {
@@ -885,23 +903,24 @@ export class ExpeditionHUD {
     refs.fuelBar.classList.toggle('is-low', t.fuelPct < 0.15);
 
     /* ---- drivetrain lamps ---- */
-    const awdOn = !!t.awd;
     const diffOn = !!t.diffLock;
-    refs.swAwd.classList.toggle('on', awdOn);
+    refs.swRange.classList.toggle('on', t.range === '4L');
+    if (refs.rangeLabel) refs.rangeLabel.textContent = t.range;
     refs.swDiff.classList.toggle('on', diffOn);
     refs.swWinch.classList.toggle('on', !!this.winchSystem.activeHook);
     refs.swHitch.classList.toggle('on', !!this.trailer.hitched);
     const canRefuel = this.networkManager.remotePlayers && this.networkManager.remotePlayers.size > 0;
     refs.swRefuel.classList.toggle('on', canRefuel);
 
-    refs.lampFront.setAttribute('fill', awdOn ? '#5e8c6a' : '#5a5f66');
+    // Permanent four-wheel drive: both axle lamps are always lit.
+    refs.lampFront.setAttribute('fill', '#5e8c6a');
     refs.lampRear.setAttribute('fill', '#5e8c6a');
     refs.lampDiff.setAttribute('fill', diffOn ? '#e5a93c' : '#5a5f66');
     refs.lampWinch.setAttribute('fill', this.winchSystem.activeHook ? '#d9534f' : '#5a5f66');
 
     const tension = this.winchSystem.cableTension || 0;
     refs.winchBar.style.width = `${clamp((tension / 16000) * 100, 0, 100).toFixed(0)}%`;
-    if (diffOn && awdOn && Math.abs(t.speedKmh) > 25 && t.surface === 'Hardpack') {
+    if (diffOn && Math.abs(t.speedKmh) > 25 && t.surface === 'Hardpack') {
       refs.swDiff.classList.add('on');
     }
 

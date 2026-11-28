@@ -116,30 +116,23 @@ function torqueAtRpm(rpm) {
 }
 
 /* ------------------------------------------------------------------ *
- *  Gearbox — high/low transfer case plus a 4-speed auto and overdrive
+ *  Shift gate — five forward gears, neutral and reverse.
+ *
+ *  The transfer range is NOT a gear. An LT230 has two ranges and they are
+ *  changed with the truck stopped and out of gear, so `4H`/`4L` lives on the
+ *  controller and on its own key, not in this ladder.
  * ------------------------------------------------------------------ */
-const GEARBOX = [
-  { id: 'L-', label: 'L-', ratio: 2.8, lowRange: 2.28 },
-  { id: 'L', label: 'L', ratio: 1.95, lowRange: 2.28 },
-  { id: 'L+', label: 'L+', ratio: 1.3, lowRange: 2.28 },
-  { id: 'AUTO', label: 'A', auto: [3.3, 1.95, 1.3, 0.9] },
-  { id: 'H', label: 'H', ratio: 0.78 },
-  { id: 'R', label: 'R', ratio: -3.2 },
-];
-const GEAR_ORDER = ['L-', 'L', 'L+', 'AUTO', 'H', 'R'];
-const AUTO_GEAR_INDEX = GEAR_ORDER.indexOf('AUTO');
+const GEAR_GATE = ['R', 'N', '1', '2', '3', '4', '5'];
 
-/* The legacy gate ids are a control surface, not a gearbox: they now select a
- * gear and a transfer range on the R380/LT230 controller. `AUTO` is the
- * torque-converter ladder and starts in 4H first; reverse stays in high range
- * so it keeps a sane ratio. */
-const LEGACY_GEAR_TARGETS = {
+/* Names from the old six-slot gate. Nothing in the UI submits them any more;
+ * they stay mapped so a stale button or a saved control scheme cannot select
+ * nothing. */
+const LEGACY_GATE_TARGETS = {
   'L-': { gear: '1', range: '4L' },
   L: { gear: '2', range: '4L' },
   'L+': { gear: '3', range: '4L' },
   AUTO: { gear: '1', range: '4H' },
   H: { gear: '5', range: '4H' },
-  R: { gear: 'R', range: '4H' },
 };
 
 const WHEELS = [
@@ -232,7 +225,9 @@ export class OffroadVehicle {
     this.psi = 22;
     this.fuel = TUNE.tankCapacity;
     this.engineOn = true;
-    this.gearIndex = AUTO_GEAR_INDEX;
+    this.gearIndex = 2;
+    this.gearId = 'AUTO';
+    this.autoMode = true;
     this.autoGear = 1;
     this.shiftCooldown = 0;
     // The R380/LT230 owns the ratio that reaches the wheels. It starts where
@@ -419,9 +414,34 @@ export class OffroadVehicle {
     this.handbrake = !!on;
   }
 
+  /** The LT230 is permanent four-wheel drive: there is no 2WD to select. */
   toggleAWD() {
-    this.awd = !this.awd;
+    this.awd = true;
     return this.awd;
+  }
+
+  get range() {
+    return this.gearbox.range;
+  }
+
+  /**
+   * Change transfer range. An LT230 has no synchromesh, so this only happens
+   * stopped, through neutral, and it resumes the gear it left in.
+   */
+  toggleRange() {
+    const target = this.gearbox.range === '4H' ? '4L' : '4H';
+    if (this.speed > 1.5) return { ok: false, reason: 'moving' };
+
+    // Resume what the driver selected, not what happened to be engaged: a range
+    // change during a 0.35 s shift must not throw the new gear away.
+    const resume = this.autoMode ? String(this.autoGear) : this.gearbox.targetGear;
+    this.gearbox.selectGear('N', { immediate: true });
+    const result = this.gearbox.selectRange(target, { speed: this.speed });
+    this.gearbox.selectGear(resume, { speed: this.speed, immediate: true });
+    this._updateGearLabel();
+
+    if (!result.ok) return { ok: false, reason: result.reason };
+    return { ok: true, range: target, label: this.gearLabel };
   }
 
   toggleDiffLock() {
@@ -435,47 +455,52 @@ export class OffroadVehicle {
   }
 
   /**
-   * Hand a legacy gate id to the controller. Returns false when the controller
-   * refuses it — reverse while rolling, for instance — so the caller can leave
-   * the gate where it was instead of showing a gear the truck is not in.
+   * Select a gate position: 'R', 'N', '1'..'5', or 'AUTO'. The controller owns
+   * the ratio; this only translates the gate and refuses what the box refuses
+   * (reverse while rolling, for instance), leaving the gate where it was.
    */
-  _selectLegacyGear(id, { immediate = false } = {}) {
-    const target = LEGACY_GEAR_TARGETS[id];
-    if (!target) return false;
-    return this.gearbox.selectGear(target.gear, {
-      speed: this.speed,
-      range: target.range,
-      immediate,
-    }).ok;
-  }
-
   setGear(id) {
-    const index = GEAR_ORDER.indexOf(id);
-    if (index < 0) return;
-    // AUTO is the converter ladder, not a clutch shift: it engages at once.
-    if (!this._selectLegacyGear(id, { immediate: id === 'AUTO' })) return;
-    this.gearIndex = index;
+    const legacy = LEGACY_GATE_TARGETS[id];
+    if (legacy) {
+      this.autoMode = id === 'AUTO';
+      this.autoGear = 1;
+      this.gearbox.selectGear(legacy.gear, {
+        speed: this.speed,
+        range: legacy.range,
+        immediate: id === 'AUTO',
+      });
+      this._updateGearLabel();
+      return;
+    }
+
+    if (id === 'AUTO') {
+      this.autoMode = true;
+      this.autoGear = 1;
+      // A converter takes up drive without a clutch gap.
+      this.gearbox.selectGear('1', { speed: this.speed, immediate: true });
+      this._updateGearLabel();
+      return;
+    }
+
+    if (!GEAR_GATE.includes(id)) return;
+
+    if (!this.gearbox.selectGear(id, { speed: this.speed }).ok) return;
+    this.autoMode = false;
     this.autoGear = 1;
     this.shiftCooldown = 0.35;
     this._updateGearLabel();
   }
 
   shiftUp() {
-    const next = (this.gearIndex + 1) % GEAR_ORDER.length;
-    if (!this._selectLegacyGear(GEAR_ORDER[next], { immediate: GEAR_ORDER[next] === 'AUTO' })) return;
-    this.gearIndex = next;
-    this.autoGear = 1;
-    this.shiftCooldown = 0.35;
-    this._updateGearLabel();
+    const from = this.autoMode ? String(this.autoGear) : this.gearbox.targetGear;
+    const index = GEAR_GATE.indexOf(from);
+    this.setGear(GEAR_GATE[Math.min(GEAR_GATE.length - 1, index + 1)]);
   }
 
   shiftDown() {
-    const next = (this.gearIndex - 1 + GEAR_ORDER.length) % GEAR_ORDER.length;
-    if (!this._selectLegacyGear(GEAR_ORDER[next], { immediate: GEAR_ORDER[next] === 'AUTO' })) return;
-    this.gearIndex = next;
-    this.autoGear = 1;
-    this.shiftCooldown = 0.35;
-    this._updateGearLabel();
+    const from = this.autoMode ? String(this.autoGear) : this.gearbox.targetGear;
+    const index = GEAR_GATE.indexOf(from);
+    this.setGear(GEAR_GATE[Math.max(0, index - 1)]);
   }
 
   setPSI(value) {
@@ -501,7 +526,7 @@ export class OffroadVehicle {
     this.omega.fill(0);
     this.sink.fill(0);
     this.slip.fill(0);
-    this.gearIndex = AUTO_GEAR_INDEX;
+    this.autoMode = true;
     this.autoGear = 1;
     this.gearbox.reset();
     this.gearbox.selectGear('1', { range: '4H', immediate: true });
@@ -571,9 +596,19 @@ export class OffroadVehicle {
   }
 
   _updateGearLabel() {
-    const gear = GEARBOX[this.gearIndex];
-    this.gearLabel = gear.id === 'AUTO' ? `A${this.autoGear}` : gear.label;
-    this.currentRatio = gear.auto ? gear.auto[this.autoGear - 1] : gear.ratio;
+    const box = this.gearbox;
+    this.currentRatio = box.ratio;
+    // The label follows the lever, not the clutch: the driver selects 3 and the
+    // readout says 3 while the box finishes engaging. The force side still uses
+    // the engaged ratio in `box.ratio`.
+    const gear = box.targetGear;
+    this.gearId = this.autoMode ? 'AUTO' : gear;
+    this.gearLabel = this.autoMode
+      ? `A${this.autoGear}`
+      : gear === 'N' || gear === 'R' ? gear : `${box.range}${gear}`;
+    // Audio and the tactile rig read a numeric index; the gate position is the
+    // only thing that is stable across automatic and manual driving.
+    this.gearIndex = GEAR_GATE.indexOf(gear);
   }
 
   _updateSteering(dt) {
@@ -607,13 +642,11 @@ export class OffroadVehicle {
   }
 
   _updateEngine(dt) {
-    const gear = GEARBOX[this.gearIndex];
-
-    /* --- automatic shifting inside the AUTO gear --- */
-    if (gear.auto) {
+    /* --- automatic shifting: the converter ladder over the five R380 gears --- */
+    if (this.autoMode) {
       this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
       if (this.shiftCooldown === 0) {
-        if (this.rpm > 2750 && this.autoGear < gear.auto.length && this.throttle > 0.05) {
+        if (this.rpm > 2750 && this.autoGear < 5 && this.throttle > 0.05) {
           this.autoGear += 1;
           this.shiftCooldown = 0.5;
         } else if (this.rpm < 1450 && this.autoGear > 1) {
@@ -622,8 +655,10 @@ export class OffroadVehicle {
         }
       }
       // The controller is the only ratio source, so the automatic ladder is
-      // selected through it. A converter shift has no clutch gap.
-      this.gearbox.selectGear(String(this.autoGear), { range: '4H', immediate: true });
+      // selected through it. A converter shift has no clutch gap. The range is
+      // left alone: an LT230 is permanent 4WD in either range, and low range
+      // is a perfectly normal place to leave the automatic.
+      this.gearbox.selectGear(String(this.autoGear), { immediate: true });
     }
     this._updateGearLabel();
 
@@ -1219,7 +1254,8 @@ export class OffroadVehicle {
       rpm: this.rpm,
       rpmPct: clamp(this.rpm / TUNE.maxRpm, 0, 1),
       gear: this.gearLabel,
-      gearId: GEAR_ORDER[this.gearIndex],
+      gearId: this.gearId,
+      range: this.gearbox.range,
       drivetrain: this.gearbox.getTelemetry(),
       helpPing: !!this.helpPingActive,
       fuel: this.fuel,
@@ -1256,4 +1292,4 @@ export class OffroadVehicle {
 export const VEHICLE_TUNE = TUNE;
 
 export const VEHICLE_ACCESSORIES = ACCESSORIES;
-export const VEHICLE_GEARS = GEAR_ORDER;
+export const VEHICLE_GEARS = GEAR_GATE;

@@ -869,7 +869,9 @@ window.addEventListener('keydown', (event) => {
       overlandStyle.next();
       break;
     case 'KeyN':
-      toast(vehicle.toggleAWD() ? '4WD ENGAGED' : '2WD — REAR DRIVE');
+      // The LT230 is permanent 4WD, so `N` selects neutral on the R380.
+      vehicle.setGear('N');
+      toast('NEUTRAL');
       break;
     case 'KeyG':
       toast(vehicle.toggleDiffLock() ? 'DIFF LOCK ON' : 'DIFF LOCK OFF');
@@ -904,10 +906,10 @@ window.addEventListener('keydown', (event) => {
       break;
     case 'ShiftLeft':
     case 'ShiftRight': {
-      const range = vehicle.getTelemetry().gearId;
-      const next = range === 'H' ? 'L' : range === 'L' || range === 'L-' || range === 'L+' ? 'H' : 'L';
-      vehicle.setGear(next);
-      toast(`RANGE ${next === 'H' ? 'HIGH' : 'LOW'}`);
+      const result = vehicle.toggleRange();
+      toast(result.ok
+        ? `${result.range} ${result.range === '4L' ? 'LOW' : 'HIGH'} RANGE`
+        : 'STOP TO CHANGE RANGE');
       break;
     }
     case 'Escape': {
@@ -1030,9 +1032,13 @@ for (const button of document.querySelectorAll('[data-hold]')) {
 
 function runAction(action) {
   switch (action) {
-    case 'awd':
-      toast(vehicle.toggleAWD() ? '4WD ENGAGED' : '2WD — REAR DRIVE');
+    case 'range': {
+      const result = vehicle.toggleRange();
+      toast(result.ok
+        ? `${result.range} ${result.range === '4L' ? 'LOW RANGE' : 'HIGH RANGE'}`
+        : 'STOP TO CHANGE RANGE');
       break;
+    }
     case 'diff':
       toast(vehicle.toggleDiffLock() ? 'DIFF LOCK ON' : 'DIFF LOCK OFF');
       break;
@@ -1185,7 +1191,7 @@ const hud = {
   quality: document.getElementById('hud-quality'),
   fps: document.getElementById('hud-fps'),
   physics: document.getElementById('hud-physics'),
-  awd: document.getElementById('btn-awd'),
+  range: document.getElementById('btn-range'),
   diff: document.getElementById('btn-diff'),
   susp: Array.from(document.querySelectorAll('[data-susp]')),
   trailer: document.getElementById('hud-trailer'),
@@ -1216,7 +1222,7 @@ function updateHud(dt) {
   hud.psi.textContent = telemetry.psi.toFixed(1);
   hud.sink.textContent = telemetry.sinkCm.toFixed(1);
   hud.surface.textContent = telemetry.surface;
-  hud.awd.classList.toggle('on', telemetry.awd);
+  if (hud.range) hud.range.classList.toggle('on', telemetry.range === '4L');
   hud.diff.classList.toggle('on', telemetry.diffLock);
   hud.lights.classList.toggle('on', telemetry.headlights);
 

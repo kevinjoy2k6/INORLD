@@ -423,7 +423,7 @@ export class UIManager {
     this._syncGearButton();
 
     // Action chips.
-    this._hudAw = document.getElementById('btn-awd');
+    this._hudAw = document.getElementById('btn-range');
     this._hudDiff = document.getElementById('btn-diff');
     this._hudWinch = document.getElementById('btn-winch');
     this._hudHitch = document.getElementById('btn-hitch');
@@ -434,7 +434,7 @@ export class UIManager {
     this._hudTouchBtn = document.getElementById('btn-touch');
     if (this._hudTouchBtn) this._hudTouchBtn.addEventListener('click', () => this._toggleTouchUI());
 
-    if (this._hudAw) this._hudAw.addEventListener('click', () => this._toggleAwd());
+    if (this._hudAw) this._hudAw.addEventListener('click', () => this._toggleRange());
     if (this._hudDiff) this._hudDiff.addEventListener('click', () => this._toggleDiffLock());
     if (this._hudWinch) this._hudWinch.addEventListener('click', () => this._toggleWinch());
     if (this._hudHitch) this._hudHitch.addEventListener('click', () => this._toggleHitch());
@@ -518,7 +518,7 @@ export class UIManager {
     if (this._hudCamera) this._hudCamera.textContent = this.cameraController.modeShort;
 
     // Action chip states.
-    this._syncChip(this._hudAw, !!t.awd);
+    this._syncChip(this._hudAw, t.range === '4L');
     this._syncChip(this._hudDiff, !!t.diffLock);
     this._syncChip(this._hudWinch, !!this.winchSystem.activeHook, this.winchSystem.activeHook ? 'danger' : null);
     this._syncChip(this._hudHitch, !!this.trailer.hitched);
@@ -600,9 +600,11 @@ export class UIManager {
   }
 
   /* ---- action handlers ---- */
-  _toggleAwd() {
-    const on = this.vehicle.toggleAWD();
-    this._toast(on ? '4WD ENGAGED' : '2WD — REAR DRIVE');
+  _toggleRange() {
+    const result = this.vehicle.toggleRange();
+    this._toast(result.ok
+      ? `${result.range} ${result.range === '4L' ? 'LOW RANGE' : 'HIGH RANGE'}`
+      : 'STOP TO CHANGE RANGE');
   }
 
   _toggleDiffLock() {
@@ -739,8 +741,8 @@ export class UIManager {
       btn.addEventListener('click', () => {
         const action = btn.dataset.touch;
         switch (action) {
-          case 'awd':
-            this._toggleAwd();
+          case 'range':
+            this._toggleRange();
             break;
           case 'diff':
             this._toggleDiffLock();
@@ -833,7 +835,7 @@ export class UIManager {
 
   _touchActionState(action) {
     switch (action) {
-      case 'awd': return !!this.vehicle.getTelemetry().awd;
+      case 'range': return this.vehicle.getTelemetry().range === '4L';
       case 'diff': return !!this.vehicle.getTelemetry().diffLock;
       case 'winch': return !!this.winchSystem.activeHook;
       case 'hitch': return !!this.trailer.hitched;

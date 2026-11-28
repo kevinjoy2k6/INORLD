@@ -122,19 +122,21 @@
 
       <div class="panel gearbox-panel" id="panel-gearbox">
                   <div class="gear-grid" id="gear-grid">
-          <button data-hud="gear" data-gear="L-" class="gear-btn" title="Low range, 1st">L−</button>
-          <button data-hud="gear" data-gear="L" class="gear-btn" title="Low range">L</button>
-          <button data-hud="gear" data-gear="L+" class="gear-btn" title="Low range, tall">L+</button>
-          <button data-hud="gear" data-gear="AUTO" class="gear-btn active" title="Automatic">A</button>
-          <button data-hud="gear" data-gear="H" class="gear-btn" title="High range">H</button>
           <button data-hud="gear" data-gear="R" class="gear-btn" title="Reverse">R</button>
+          <button data-hud="gear" data-gear="N" class="gear-btn" title="Neutral">N</button>
+          <button data-hud="gear" data-gear="AUTO" class="gear-btn active" title="Automatic">A</button>
+          <button data-hud="gear" data-gear="1" class="gear-btn" title="1st">1</button>
+          <button data-hud="gear" data-gear="2" class="gear-btn" title="2nd">2</button>
+          <button data-hud="gear" data-gear="3" class="gear-btn" title="3rd">3</button>
+          <button data-hud="gear" data-gear="4" class="gear-btn" title="4th">4</button>
+          <button data-hud="gear" data-gear="5" class="gear-btn" title="5th">5</button>
         </div>
       </div>
 
       <div class="hud-right">
         <div class="panel panel-actions">
           <div class="chips">
-            <button id="btn-awd" data-hud="awd" class="chip on" title="4WD toggle (B)"><span class="chip-led"></span>AWD<kbd>B</kbd></button>
+            <button id="btn-range" data-hud="range" class="chip" title="Transfer range (Shift)"><span class="chip-led"></span>RANGE<kbd>⇧</kbd></button>
             <button id="btn-diff" data-hud="diff" class="chip" title="Diff-lock (G)"><span class="chip-led"></span>DIFF<kbd>G</kbd></button>
             <button id="btn-winch" data-hud="winch" class="chip danger" title="Winch pull (F)"><span class="chip-led"></span>WINCH<kbd>F</kbd></button>
             <button id="btn-hitch" data-hud="hitch" class="chip" title="Trailer hitch (T)"><span class="chip-led"></span>HITCH<kbd>T</kbd></button>
@@ -191,7 +193,7 @@
           <button class="touch-btn steer" data-touch="steer-right" aria-label="steer right">▶</button>
         </div>
         <div class="touch-actions">
-          <button class="touch-chip" data-touch="awd">4WD</button>
+          <button class="touch-chip" data-touch="range">4H/L</button>
           <button class="touch-chip" data-touch="diff">DIFF</button>
           <button class="touch-chip" data-touch="winch">WINCH</button>
           <button class="touch-chip" data-touch="hitch">HITCH</button>

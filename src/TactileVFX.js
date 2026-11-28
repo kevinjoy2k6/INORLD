@@ -226,7 +226,10 @@ export class TactileVFX {
     if (!builder?.bodyGroup) return;
 
     // Torque twist: low-range + throttle leans the body against the driveline.
-    const lowGear = t.gearId === 'L-' || t.gearId === 'L' ? 1 : t.gearId === 'L+' ? 0.6 : 0.25;
+    // Drive it from the real overall ratio, so 4L first and 4H fifth differ by
+    // exactly as much as the drivetrain actually does.
+    const ratio = t.drivetrain?.ratio ?? 0;
+    const lowGear = Math.max(0.12, Math.min(1, Math.abs(ratio) / 18));
     const load = Math.min(1, (t.rpmPct || 0) * 0.7 + Math.abs(t.speedKmh) / 90 * 0.3);
     const targetTwist = -0.035 * lowGear * load * (0.4 + 0.6 * Math.min(1, t.rpmPct || 0));
     this.twist = damp(this.twist, targetTwist, 4.5, dt);
