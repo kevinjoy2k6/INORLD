@@ -237,6 +237,10 @@ body.xh-settings-open #xh-hud {
   font-size: 7px;
   letter-spacing: 0.04em;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .xh-map-canvas {

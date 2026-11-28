@@ -960,6 +960,11 @@ window.addEventListener('keydown', (event) => {
       vehicle.toggleHelpPing();
       toast(vehicle.helpPingActive ? 'HELP PING SENT' : 'HELP PING CLEARED');
       break;
+    case 'KeyI': { // widen the atlas: 200 m near, 600 m far
+      const range = expeditionHUD.cycleMapRange();
+      if (range) toast(`TRAIL ATLAS ${range} M`);
+      break;
+    }
     case 'KeyL':
     case 'KeyJ': {
       // Night beams: spotlights + volumetric cones + lamp faces.

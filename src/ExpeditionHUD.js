@@ -99,6 +99,12 @@ export class ExpeditionHUD {
     this.optimizer.subscribe((settings) => this.applySettings(settings));
   }
 
+  /* One key, two frames. The atlas is the only instrument that answers "which
+   * way is the fuel" at distance, and a 200 m frame could not. */
+  cycleMapRange() {
+    return this.map ? this.map.cycleRange() : null;
+  }
+
   /* ================================================================== *
    *  markup
    * ================================================================== */
@@ -126,9 +132,9 @@ export class ExpeditionHUD {
           </div>
           <div class="xh-progress"><i data-xh-mission-bar></i></div>
           <div class="xh-map" data-xh-map-wrap>
-            <div class="xh-map-head"><b>TRAIL ATLAS</b><span>200 M · HEADING UP</span></div>
+            <div class="xh-map-head"><b>TRAIL ATLAS</b><span data-xh-map-note>200 M · HEADING UP</span></div>
             <canvas class="xh-map-canvas" data-xh-map width="208" height="144" role="img"
-                    aria-label="Trail Atlas: heading-up low-poly terrain, roads and water, centred truck and amber objective"></canvas>
+                    aria-label="Trail Atlas: heading-up shaded low-poly terrain, roads, water, watchtowers and fuel stops, centred truck and amber objective. Press I to widen the view."></canvas>
           </div>
           <button class="xh-btn rust wide" type="button" data-xh-sos>⛑ SOS WINCH BEACON <kbd>H</kbd></button>
         </div>
@@ -438,6 +444,7 @@ export class ExpeditionHUD {
       heading: q('[data-xh-heading]'),
       map: q('[data-xh-map]'),
       mapWrap: q('[data-xh-map-wrap]'),
+      mapNote: q('[data-xh-map-note]'),
     };
   }
 
@@ -923,7 +930,12 @@ export class ExpeditionHUD {
 
     /* ---- local chart: heading-up, one rotate/scale and a few path draws ---- */
     if (this.map) {
-      this.map.draw({ x: body.position.x, z: body.position.z, headingRad, objective });
+      const nearest = this.map.draw({ x: body.position.x, z: body.position.z, headingRad, objective });
+      const note = nearest ? nearest.name.toUpperCase() : `${this.map.rangeM} M · HEADING UP`;
+      if (note !== this._mapNote) {
+        this._mapNote = note;
+        if (refs.mapNote) refs.mapNote.textContent = note;
+      }
     }
 
     /* ---- PSI cluster ---- */

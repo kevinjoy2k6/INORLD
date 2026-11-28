@@ -152,7 +152,7 @@ a contract.
 | `NetworkManager.js` | 1180 | `STUN_SERVERS`, `MAX_PEERS`, `makeRoomCode`, `normaliseRoomCode`, `roomCodeToPeerId`, `isPeerIdValidForRoom`, `vehicleSnapshot`, `NetworkManager` |
 | `UIManager.js` | 905 | `UIManager`: lobby DOM, legacy HUD wiring, touch controls |
 | `ExpeditionHUD.js` | ~990 | `ExpeditionHUD`: gear gate, CTIS cluster, drivetrain switches, expedition pill, mobile cockpit; owns the single HUD update passed by `main.js` |
-| `TrailAtlas.js` | ~350 | `TrailAtlas`: rounded, heading-up local map made from cached triangular `Path2D` facets, final route polylines and an objective arrow |
+| `TrailAtlas.js` | 430 | `TrailAtlas`: rounded, heading-up local map made from north-west-shaded triangular `Path2D` facets, final route polylines, watchtower/fuel markers, an objective arrow, and the nearest place name handed back to the atlas header |
 | `GraphicsSettingsUI.js` | 574 | `GraphicsSettingsUI`: three-tab settings drawer, hardware banner, live hot-swap |
 | `StyleDNA.js` | 203 | `TOON_RAMP`, `toonifyMaterial`, `toonify`, `addInkOutline`, `StyleDNA` |
 | `StyleOverhaul.js` | 437 | `PALETTE`, `applyStylePalette`, `StyleOverhaul` |
@@ -1016,7 +1016,7 @@ collision-aware framing. Photo mode takes the camera over entirely.
 | `K` | cycle optimizer preset |
 | `F` or `U` | winch attach/release |
 | `E` | hand 20 L fuel to a teammate within 6 m (NOT gear up) |
-| `H` | help ping (beacon over the truck, broadcast to the squad) |
+| `I` | cycle the Trail Atlas range — 200 m near, 600 m far |
 | `L` / `J` | headlights on/off |
 | `P` | photo mode |
 | `O` | cycle paint |
@@ -1102,17 +1102,29 @@ redraws on the same HUD tick, so it costs at most 12.5 redraws a second.
 ### 14.4 Trail Atlas (`TrailAtlas`)
 
 A rounded rectangle and **heading-up**: the truck sits at the centre pointing up,
-terrain rotates beneath it, and a small north arrow counter-rotates. The short map
-edge shows a **200 m radius**; a **50 m** scale bar and objective distance stay
-visible. Sand, cool granite, snow and turquoise water match the new landscape.
+terrain rotates beneath it, and a small north arrow counter-rotates. The map has
+two frames, cycled with `I`: a **200 m radius** near view and a **600 m** far view,
+1 200 m across. Both use the same cached facets — the paths are in world metres, so
+the wider frame is a scale constant and no rebuild. A scale bar keeps a roughly
+constant screen length and renames itself (about `50 M` near and `500 M` far at the
+98 px canvas), and objective
+distance stays visible. Sand, cool granite, snow and turquoise water match the new
+landscape.
 
 - **Built from final grids.** `_build()` reads `heights`, `waterGrid`, `biomeGrid`
   and `slopeGrid` after terrain generation. Every fourth vertex produces two
   triangles per cell: **21 632 cached triangular facets** in world metres. Region
-  colour, biome, water depth, elevation and slope choose a small flat palette. No
-  marching squares, elevation contours, raster minimap or per-frame grid sampling.
+  colour, biome, water depth, elevation and slope choose a small flat palette.
+  Every facet is also lambert-shaded against a fixed north-west key light
+  (`LIGHT`, about 50° above the horizon) using its own three corner heights, so
+  ridges catch light and their far sides fall away. The five tone stops per ground
+  colour span `0.66`–`1.40` brightness: at the original `0.84`–`1.16` spacing one
+  tone step moved the colour by under a tenth and the map read flat. There is no
+  per-triangle jitter; it turned into visible corduroy once the palette widened.
+  No marching squares, elevation contours, raster minimap or per-frame grid sampling.
 - **Cached paths.** Triangles are bucketed by flat colour into `Path2D` objects;
-  the default seed currently produces 25 colour paths. Roads and trails come from
+  the default seed currently produces 26 colour paths, the extra bucket coming
+  from the shaded tone split. Roads and trails come from
   the final `terrain.trailPoints` / `pathNames`, including the generated River Run,
   with atlas road kinds preserved. No geometry is allocated in `draw()`.
 - **Per tick.** Clip a rounded rectangle, apply one rotate/scale/translate, fill
@@ -1120,6 +1132,15 @@ visible. Sand, cool granite, snow and turquoise water match the new landscape.
   the north arrow, scale, fixed truck chevron and objective. An on-map objective
   is an amber diamond with a bearing hairline; an off-map objective becomes an
   arrow clamped to the rounded frame, with a `m` / `km` distance readout.
+- **Places.** Watchtowers (`WATCHTOWERS`) draw as a cream triangle and fuel stops
+  (`GAS_STATIONS`) as a cream square, both ink-outlined and only when inside the
+  frame. They are deliberately not amber: amber belongs to the objective, and two
+  amber marks at 98 px would be told apart by shape alone. The place list is built
+  once in the constructor, so a tick allocates nothing. A name cannot fit on a map
+  this small without landing on the truck or the compass, so `draw()` returns the
+  nearest place and `ExpeditionHUD` prints it in the atlas header
+  (`CANYON JUNCTION`), falling back to the current range (`200 M · HEADING UP`);
+  the header is only written when the string changes.
 - **Cadence and diagnostics.** The single `main.js` HUD clock calls it at **12.5 Hz**.
   `map.buildMs`, `lastDrawMs`, `facets`, `pathCount`, `rangeM` and `step` expose the
   actual costs and construction. The final software-WebGL cloud run measured a 269.2 ms
@@ -1406,6 +1427,8 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | local expedition | **progress persists**: `MissionManager` writes `INORLD_EXPEDITION` on every mission change (towers, delivered bundles, the load on the trailer, the bridge) and replays it during `setup()`; a joiner never writes the host's state to its own save, and the second HUD timer now reads `bundlesDelivered` instead of a field that never existed |
 | stage 1 terrain | **new deterministic landforms**: domain-warped rolling meadow, cool granite shelves, diagonal alpine ridge with slope-aware snow, pale coastal flats, variable-width river/estuary and bank-following River Run; independent elevation/palette noise streams, shared-junction grade relaxation, shallow ford pins and non-indexed one-colour-per-triangle ground. Same-seed regeneration produced zero differences in heights/water/biome/slope, CANNON differed by zero, and mission IDs/placements remained intact |
 | stage 1 atlas | **`TrailAtlas` replaces `FieldChart`**: rounded 200 m heading-up view, 21 632 cached triangular `Path2D` facets built from the final terrain grids, sand/granite/turquoise palette, final roads/trails, centred truck, objective/off-screen arrow and scale; old marching-squares/contour code deleted. Removed the second HUD throttle so `main.js` alone enforces 12.5 Hz; stylesheet cache bumped to `?v=4`, with wrapping narrow-screen atlas labels |
+| atlas relief | **the Trail Atlas got relief and places**: every facet is lambert-shaded from its three corner heights against a fixed north-west key light, tone stops widened from `0.84–1.16` to `0.66–1.40` (a `0.08` step was invisible), and the per-triangle jitter dropped because it read as corduroy on flat ground; watchtowers (cream triangle) and fuel stops (cream square) inside the 200 m frame are marked, cream so amber stays the objective, and `draw()` hands back the nearest place for the atlas header, falling back to `200 M · HEADING UP`. This cloud run measured a 267 ms build, 26 colour paths (25 before) and a 0.2–0.3 ms draw |
+| atlas range | **the Trail Atlas grew a far view**: `I` cycles 200 m / 600 m radii (1 200 m across, over half the valley), reusing the same cached facets because they are `Path2D`s in world metres — the wide frame is a scale constant, no rebuild and no extra draw cost; the scale bar now keeps a constant screen length and renames itself (about `50 M` near, `500 M` far at the 98 px canvas), and the header fallback prints the active range instead of a hard-coded `200 M` |
 | low-poly/sharp | **low-poly + crisp pass**: nine-tap unsharp-mask `ShaderPass` (strength 0.9, contrast-gated) after the grade, bloom strength cut across all phases and region palettes (0.34 → 0.16 max) with a 0.32 radius, grade contrast 1.1 → 1.16, five-sided trunks/poles, six-sided pines, 20-facet boulders, all flat-shaded |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,

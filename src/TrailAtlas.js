@@ -6,9 +6,13 @@
  * per-frame terrain sampling. The HUD calls draw() on its existing 12.5 Hz tick.
  * ========================================================================== */
 
-import { ROADS, regionAt } from './WorldAtlas.js';
+import { ROADS, WATCHTOWERS, GAS_STATIONS, regionAt } from './WorldAtlas.js';
 
-const RANGE_M = 200;
+// Two frames, one set of cached facets: the near view answers "what is under
+// the wheels", the far view answers "which way do I plan" in a 2 km valley.
+// The facets are Path2Ds in world metres, so switching is a scale constant.
+const RANGES = [200, 600];
+const BAR_METRES = [10, 25, 50, 100, 200, 500];
 const STEP = 4; // 4 × 4.923 m terrain cells: broad, legible map facets.
 const INSET = 7;
 const CREAM = '#f4efe6';
@@ -35,12 +39,20 @@ function colour(hex, factor) {
   return `#${((channel(16) << 16) | (channel(8) << 8) | channel(0)).toString(16).padStart(6, '0')}`;
 }
 
+// Five tone stops per ground colour. The spread is deliberately wide (0.66 to
+// 1.40) because a tone step is what carries relief: at the old 0.08 spacing a
+// shaded slope moved the colour by well under a tenth and the map read flat.
 const PALETTES = {};
 for (const [key, hex] of Object.entries(BASE_COLOURS)) {
-  PALETTES[key] = [0.84, 0.92, 1, 1.08, 1.16].map((factor) => colour(hex, factor));
+  PALETTES[key] = [0.66, 0.83, 1, 1.19, 1.4].map((factor) => colour(hex, factor));
 }
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/* A fixed north-west key light, roughly 50° above the horizon. Every facet is
+ * shaded against it once at build time, so slopes and valleys read as relief
+ * without a second per-tick pass over the grid. */
+const LIGHT = { x: -0.5, y: 0.78, z: -0.38 };
 
 export class TrailAtlas {
   constructor({ terrain, canvas }) {
@@ -52,10 +64,24 @@ export class TrailAtlas {
     this.lastDrawMs = 0;
     this.facets = 0;
     this.pathCount = 0;
-    this.rangeM = RANGE_M;
+    this.rangeM = RANGES[0];
     this.step = STEP;
     this._size = { w: 0, h: 0, cssW: 0 };
     this._paths = null;
+    this.nearestPlace = null;
+    // Static place list, so a tick allocates nothing.
+    this._places = [
+      ...WATCHTOWERS.map((tower) => ({ ...tower, kind: 'tower' })),
+      ...GAS_STATIONS.map((stop) => ({ ...stop, kind: 'fuel' })),
+    ];
+  }
+
+  /* A two-stop cycle rather than a continuous zoom: one key has to be enough
+   * on a keyboard that is already crowded, and two frames cover the whole job. */
+  cycleRange() {
+    const index = RANGES.indexOf(this.rangeM);
+    this.rangeM = RANGES[(index + 1) % RANGES.length];
+    return this.rangeM;
   }
 
   _build() {
@@ -67,7 +93,7 @@ export class TrailAtlas {
     const half = terrain.halfSize;
     const buckets = new Map();
 
-    const addTriangle = (points, indices, i, j, triangle) => {
+    const addTriangle = (points, indices) => {
       let h = 0;
       let slope = 0;
       let water = 0;
@@ -79,6 +105,31 @@ export class TrailAtlas {
       h /= 3;
       slope /= 3;
       water /= 3;
+
+      // Facet normal from the three corner heights, forced upward, then
+      // compared with the key light. Flat ground gives shade 0.
+      const h0 = terrain.heights[indices[0]];
+      const h1 = terrain.heights[indices[1]];
+      const h2 = terrain.heights[indices[2]];
+      const v1x = points[1][0] - points[0][0];
+      const v1y = h1 - h0;
+      const v1z = points[1][1] - points[0][1];
+      const v2x = points[2][0] - points[0][0];
+      const v2y = h2 - h0;
+      const v2z = points[2][1] - points[0][1];
+      let nx = v1y * v2z - v1z * v2y;
+      let ny = v1z * v2x - v1x * v2z;
+      let nz = v1x * v2y - v1y * v2x;
+      if (ny < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      const nlen = Math.hypot(nx, ny, nz);
+      const lambert = nlen > 1e-6
+        ? (nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z) / nlen
+        : LIGHT.y;
+      const shade = clamp((lambert - LIGHT.y) / 0.42, -1, 1);
 
       let base;
       let tone;
@@ -96,8 +147,13 @@ export class TrailAtlas {
         else if (key === 'rock' || key === 'snow' || slope > 0.75) base = 'rock';
         else if (key === 'sand') base = region === 'coast' ? 'coast' : 'sand';
         else base = region;
-        const facetVariation = ((i + j + triangle) & 1) ? 0.35 : -0.35;
-        tone = clamp(Math.round(2 + (h - 12) / 24 - slope * 0.7 + facetVariation), 0, 4);
+        // No per-triangle jitter: shading already separates neighbours, and a
+        // checkerboard dither turns into visible corduroy on flat ground.
+        tone = clamp(
+          Math.round(2 + (h - 12) / 24 - slope * 0.7 + shade * 1.6),
+          0,
+          4,
+        );
       }
 
       const bucketKey = `${base}:${tone}`;
@@ -127,8 +183,8 @@ export class TrailAtlas {
         const b = ni * verts + gj;
         const c = ni * verts + nj;
         const d = gi * verts + nj;
-        addTriangle([[x0, z0], [x0, z1], [x1, z0]], [a, d, b], i, j, 0);
-        addTriangle([[x1, z0], [x0, z1], [x1, z1]], [b, d, c], i, j, 1);
+        addTriangle([[x0, z0], [x0, z1], [x1, z0]], [a, d, b]);
+        addTriangle([[x1, z0], [x0, z1], [x1, z1]], [b, d, c]);
       }
     }
 
@@ -188,7 +244,8 @@ export class TrailAtlas {
     const fw = w - inset * 2;
     const fh = h - inset * 2;
     const radius = 11 * u;
-    const scale = Math.min(fw, fh) / (RANGE_M * 2);
+    const range = this.rangeM;
+    const scale = Math.min(fw, fh) / (range * 2);
     const paths = this._paths;
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -229,6 +286,47 @@ export class TrailAtlas {
     ctx.stroke(paths.trailPath);
     ctx.setLineDash([]);
     ctx.restore();
+
+    // Places on the ground: keeps you can climb and yards you can refuel at.
+    // Only what is actually inside the frame is drawn, nearest name only.
+    const cosH = Math.cos(headingRad);
+    const sinH = Math.sin(headingRad);
+    const limitX = fw / 2 - 9 * u;
+    const limitY = fh / 2 - 9 * u;
+    let nearest = null;
+    for (const place of this._places) {
+      const dx = place.x - x;
+      const dz = place.z - z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > range * 1.5) continue;
+      const rx = (cosH * dx + sinH * dz) * scale;
+      const ry = (-sinH * dx + cosH * dz) * scale;
+      if (Math.abs(rx) > limitX || Math.abs(ry) > limitY) continue;
+      const px = cx + rx;
+      const py = cy + ry;
+      ctx.lineWidth = 1.1 * u;
+      ctx.strokeStyle = INK;
+      if (place.kind === 'tower') {
+        ctx.beginPath();
+        ctx.moveTo(px, py - 3.8 * u);
+        ctx.lineTo(px + 3.2 * u, py + 2.3 * u);
+        ctx.lineTo(px - 3.2 * u, py + 2.3 * u);
+        ctx.closePath();
+        ctx.fillStyle = CREAM;
+      } else {
+        ctx.beginPath();
+        ctx.rect(px - 2.5 * u, py - 2.5 * u, 5 * u, 5 * u);
+        // Cream, not amber: amber is the objective, and at this size two amber
+        // marks would be told apart by shape alone.
+        ctx.fillStyle = CREAM;
+      }
+      ctx.fill();
+      ctx.stroke();
+      if (!nearest || distance < nearest.distance) nearest = { place, distance, px, py };
+    }
+    // A name does not fit on a map this small without landing on the truck or
+    // the compass, so the HUD prints the nearest one in the atlas header.
+    this.nearestPlace = nearest ? { name: nearest.place.name, distance: nearest.distance } : null;
 
     let distanceLabel = null;
     if (objective?.zone?.pos) {
@@ -316,7 +414,16 @@ export class TrailAtlas {
     ctx.fill();
     ctx.stroke();
 
-    const bar = 50 * scale;
+    // The bar keeps a roughly constant screen length and renames itself, so
+    // "50 M" on the near view becomes "200 M" on the far one.
+    let barMetres = BAR_METRES[BAR_METRES.length - 1];
+    for (const metres of BAR_METRES) {
+      if (metres * scale >= 24 * u) {
+        barMetres = metres;
+        break;
+      }
+    }
+    const bar = barMetres * scale;
     const barX = inset + 10 * u;
     const barY = h - inset - 10 * u;
     ctx.beginPath();
@@ -330,7 +437,7 @@ export class TrailAtlas {
     ctx.font = `600 ${7.5 * u}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textAlign = 'left';
     ctx.fillStyle = CREAM;
-    ctx.fillText('50 M', barX, barY - 6 * u);
+    ctx.fillText(`${barMetres} M`, barX, barY - 6 * u);
 
     if (distanceLabel) {
       ctx.font = `700 ${8.5 * u}px ui-monospace, Menlo, Consolas, monospace`;
@@ -340,5 +447,6 @@ export class TrailAtlas {
     }
 
     this.lastDrawMs = performance.now() - t0;
+    return this.nearestPlace;
   }
 }
