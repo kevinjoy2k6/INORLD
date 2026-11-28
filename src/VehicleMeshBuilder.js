@@ -598,7 +598,6 @@ export class VehicleMeshBuilder {
     }
     add(box(0.22, 0.09, 0.04, m.paint), 0, 1.36, 2.2); // badge
 
-    this.beams = [];
     for (const side of [-1, 1]) {
       const bowl = new THREE.Mesh(lampGeometry(0.175), m.darkPlastic);
       bowl.rotation.x = -Math.PI / 2;
@@ -609,22 +608,6 @@ export class VehicleMeshBuilder {
 
       const indicator = new THREE.Mesh(new THREE.CircleGeometry(0.06, 12), m.amber);
       add(indicator, side * 0.87, 1.14, 2.18);
-
-      const beam = new THREE.Mesh(
-        new THREE.ConeGeometry(0.42, 3.4, 14, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0xffe9b0,
-          transparent: true,
-          opacity: 0.08,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-          side: THREE.DoubleSide,
-        }),
-      );
-      beam.rotation.x = -Math.PI / 2;
-      beam.position.set(side * 0.6, 1.26, 3.9);
-      this.bodyGroup.add(beam);
-      this.beams.push(beam);
 
       add(box(0.16, 0.26, 0.05, m.tail), side * 0.78, 1.2, -2.16);
 
@@ -1351,7 +1334,6 @@ export class VehicleMeshBuilder {
   setHeadlights(on) {
     this.headlightsOn = !!on;
     this.materials.lamp.emissiveIntensity = this.headlightsOn ? 2.2 : 0.05;
-    for (const beam of this.beams) beam.visible = this.headlightsOn;
   }
 
   /** Exposed so co-op paint swaps and accessory changes stay in one place. */

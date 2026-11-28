@@ -10,7 +10,7 @@
  *  - FogExp2 whose density grows with height and with the selected phase.
  *  - EffectComposer (RenderPass + bloom + grade + sharpen + OutputPass, all
  *    linear) on MEDIUM/HIGH; a plain forward pass on LOW.
- *  - Night driving: SpotLight headlights, additive volumetric cones, glowing
+ *  - Night driving: SpotLight headlights, glowing
  *    tail, brake and reverse lamps on truck + trailer.
  *  - Campfire outposts (flicker + embers) with a co-op rest action, and a
  *    cinematic photo mode with free-fly camera, FOV/DOF controls and a
@@ -677,38 +677,7 @@ export class AtmosphereAndPostFX {
   _buildVehicleLights() {
     const group = this.vehicle.group;
     this._spotLights = [];
-    this._cones = [];
     this._lamps = {};
-
-    // Beam volume: a cone whose alpha fades from the lamp to the tip so it
-    // reads as light in the air rather than a solid translucent shape.
-    const coneMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color(0xfff0c4) },
-        uOpacity: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying float vAlong;
-        void main() {
-          // Apex (y = +5.5) sits at the lamp; base (y = -5.5) is the far tip.
-          vAlong = clamp((5.5 - position.y) / 11.0, 0.0, 1.0);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        varying float vAlong;
-        void main() {
-          float alpha = uOpacity * pow(1.0 - vAlong, 1.6);
-          gl_FragColor = vec4(uColor, alpha);
-        }
-      `,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.FrontSide,
-    });
 
     for (const side of [-1, 1]) {
       const spot = new THREE.SpotLight(0xfff3d0, 0, 62, Math.PI / 7.2, 0.42, 1.35);
@@ -718,15 +687,6 @@ export class AtmosphereAndPostFX {
       group.add(spot);
       group.add(spot.target);
       this._spotLights.push(spot);
-
-      // Volumetric-ish cone: an additive truncated cone in front of the lamp.
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(1.5, 11, 16, 1, true), coneMaterial);
-      cone.rotation.x = -Math.PI / 2; // apex at the lamp, opening toward +z
-      cone.position.set(side * 0.62, 0.42, 2.0 + 5.5);
-      cone.renderOrder = 3;
-      cone.visible = false;
-      group.add(cone);
-      this._cones.push(cone);
     }
 
     // Glowing lamp faces: headlamps, tail/brake, reverse.
@@ -777,10 +737,6 @@ export class AtmosphereAndPostFX {
   setHeadlights(on) {
     this.headlightsOn = !!on;
     for (const s of this._spotLights) s.intensity = on ? 220 : 0;
-    for (const c of this._cones) {
-      c.visible = on;
-      c.material.uniforms.uOpacity.value = on ? 0.34 : 0;
-    }
     for (const m of this._lamps.head) m.color.setHex(on ? 0xfff6d8 : 0x2a2a26);
     this.vehicle.setHeadlights?.(on);
   }
