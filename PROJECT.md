@@ -130,7 +130,9 @@ a contract.
 | file | lines | exports / responsibility |
 |---|---|---|
 | `main.js` | ~1755 | composition root: renderer, scene, physics world, boot order, input, frame loop, **frame-rate governor**, `window.__game` |
-| `WorldAtlas.js` | 316 | `WORLD_SCALE`, `WORLD`, `REGIONS`, `regionAt()`, `ROADS`, `roadLength()`, `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS` |
+| `WorldAtlas.js` | 322 | the valley: `ID`, `LABEL`, `SEED`, `WORLD_SCALE`, `WORLD`, `REGIONS`, `regionAt()`, `ROADS`, `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS` |
+| `DuneAtlas.js` | ~380 | the dune sea: same export shape plus `WORLD_DEF` — its landform, its absent river, its local trails, its scrub budget and its spawn |
+| `Atlas.js` | ~70 | the selector every consumer imports: `MAPS`, `MAP`, `SEED`, `mapIdFromSearch()`, and the active world's `REGIONS`/`ROADS`/`WATCHTOWERS`/`GAS_STATIONS`/`SIGNS`/`WORLD_DEF`/`regionAt()`/`roadLength()` |
 | `TerrainSystem.js` | ~2597 | `mulberry32`, `makeNoise2D`, `fbm`, `BIOME`, `BIOMES`, `TerrainSystem` — heightfield, ground chunks, biome/prop scatter, LOD, collider streaming, foliage, water plane |
 | `ProvingGround.js` | 714 | `PROVING_GROUND`, `ZONES`, `zoneById`, `zoneAt`, `shapeProvingGround`, `resolveDatum`, `spawnPoint`, `auditProvingGround`, `createProvingProps`, `createProvingBench`, `createProvingHud` |
 | `OffroadVehicle.js` | ~1260 | `PHYS_GROUPS`, `SURFACES`, `OffroadVehicle`; also re-exports `VEHICLE_TUNE`, `VEHICLE_ACCESSORIES`, `VEHICLE_GEARS` |
@@ -663,6 +665,51 @@ surface classifier and Landmarks). Roads are polylines (`id`, `name`, `kind`,
 `width`, `points[]`), e.g. `highway` *Valley Highway* 6.5 m wide; the grader
 flattens a corridor along them and Landmarks lines them with poles/signs.
 `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS` are placed on the network.
+
+### 9.1b Worlds (`Atlas.js`, `DuneAtlas.js`)
+
+Two countries share one 2 km heightfield. `Atlas.js` picks one **before the
+terrain is generated** and re-exports that world's data under the names every
+system already imported from `WorldAtlas.js`, so `TrailAtlas`, `MissionManager`,
+`Landmarks`, `MesaField`, `PointsOfInterest`, `StyleDNA`, `StyleOverhaul` and
+`TerrainSystem` never learned there was a choice.
+
+| id | label | regions | roads | seed |
+|---|---|---|---|---|
+| `valley` | Highland Valley | meadow / canyon / alpine / coast | 9 | `20261113` |
+| `dunes` | Dune Sea | erg / saltpan / escarpment / oasis | 7 | `704214` |
+
+Selection is `?map=dunes`; anything else (including no parameter) is the valley,
+so an old link or a co-op invitation lands where it always did. The lobby's
+**EXPEDITION MAP** buttons reload with the parameter — the world is built at
+module load, and rebuilding 2 km of heightfield in place would be worse than a
+reload. `mapIdFromSearch()` ignores unknown ids.
+
+A world is **data** (`REGIONS` with `bounds`, `palette` and an optional `ground`
+surface descriptor, `ROADS`, `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS`) plus an
+optional **`WORLD_DEF`** for the parts that are code:
+
+| key | effect in `TerrainSystem` |
+|---|---|
+| `baseHeight(ctx, x, z)` | replaces `_baseHeight`; `ctx` carries `noiseA…D`, `fbm`, `smoothstep`, `lerp`, `WORLD_SCALE` |
+| `riverZ` / `riverHalfWidthAt` / `bogCentre` | replace the valley's river and bog; the dune sea returns `1e6` so no ford, bank trail or river carve runs |
+| `localTrails` | the two unmarked tracks, authored in world metres (the valley's loop and spur stay in the default branch) |
+| `unmarked` | ids the grader links into the network |
+| `bankTrail` | `false` drops the River Run bank path |
+| `trees` / `sandTrees` | scatter budget; the valley's scatter sequence is untouched because no `random()` is drawn when `sandTrees` is 0 |
+| `spawn` | `{ trail, at }` — a named trail and a resampled waypoint index |
+
+Region palettes also carry optional `snowLine` and `sage`, which replaced the
+`region.id === 'alpine'` / `'meadow'` checks in the ground paint; a region with a
+`ground` descriptor (`base`, `steepAbove`, `steep`) is classified by it instead
+of by id.
+
+**Dune Sea.** A warped transverse dune field (6–19 m crests every ~155 m, sand
+→ 0.46 friction), a dead-flat hardpack salt pan for top-gear runs, a stepped
+basalt rim climbing 12 → 46 m, and a 5 m-deep lake with a loop road around it.
+The Erg Highway crosses the map north-south and is dry end to end (measured: 0
+wet waypoints of 60); the lake loop fords 2 of 46. Max grade on the rim road is
+0.09. Scrub is 900 trees instead of 9 000 and only on sand.
 
 ### 9.2 Terrain constants (`TerrainSystem.js`)
 
@@ -1430,6 +1477,7 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | atlas relief | **the Trail Atlas got relief and places**: every facet is lambert-shaded from its three corner heights against a fixed north-west key light, tone stops widened from `0.84–1.16` to `0.66–1.40` (a `0.08` step was invisible), and the per-triangle jitter dropped because it read as corduroy on flat ground; watchtowers (cream triangle) and fuel stops (cream square) inside the 200 m frame are marked, cream so amber stays the objective, and `draw()` hands back the nearest place for the atlas header, falling back to `200 M · HEADING UP`. This cloud run measured a 267 ms build, 26 colour paths (25 before) and a 0.2–0.3 ms draw |
 | atlas range | **the Trail Atlas grew a far view**: `I` cycles 200 m / 600 m radii (1 200 m across, over half the valley), reusing the same cached facets because they are `Path2D`s in world metres — the wide frame is a scale constant, no rebuild and no extra draw cost; the scale bar now keeps a constant screen length and renames itself (about `50 M` near, `500 M` far at the 98 px canvas), and the header fallback prints the active range instead of a hard-coded `200 M` |
 | low-poly/sharp | **low-poly + crisp pass**: nine-tap unsharp-mask `ShaderPass` (strength 0.9, contrast-gated) after the grade, bloom strength cut across all phases and region palettes (0.34 → 0.16 max) with a 0.32 radius, grade contrast 1.1 → 1.16, five-sided trunks/poles, six-sided pines, 20-facet boulders, all flat-shaded |
+| dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,
 catenary wires removed, poles on one side only, shadow pass throttled, water mirror

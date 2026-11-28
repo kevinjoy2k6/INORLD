@@ -6,7 +6,7 @@
  * per-frame terrain sampling. The HUD calls draw() on its existing 12.5 Hz tick.
  * ========================================================================== */
 
-import { ROADS, WATCHTOWERS, GAS_STATIONS, regionAt } from './WorldAtlas.js';
+import { ROADS, WATCHTOWERS, GAS_STATIONS, regionAt } from './Atlas.js';
 
 // Two frames, one set of cached facets: the near view answers "what is under
 // the wheels", the far view answers "which way do I plan" in a 2 km valley.
@@ -24,6 +24,12 @@ const BASE_COLOURS = {
   canyon: 0x89959a,
   alpine: 0xa6b2a7,
   coast: 0xddc58e,
+  // The dune sea's own grounds, so its atlas is sand and salt rather than a
+  // missing palette.
+  erg: 0xd9b978,
+  saltpan: 0xe8e3d6,
+  escarpment: 0x7a5a49,
+  oasis: 0xd3bd88,
   trail: 0xc9ad79,
   mud: 0x707158,
   rock: 0x78878f,
@@ -204,7 +210,8 @@ export class TrailAtlas {
     this._paths = {
       facets: Array.from(buckets, ([key, path]) => {
         const split = key.lastIndexOf(':');
-        return { path, colour: PALETTES[key.slice(0, split)][Number(key.slice(split + 1))] };
+        const palette = PALETTES[key.slice(0, split)] || PALETTES.sand;
+        return { path, colour: palette[Number(key.slice(split + 1))] };
       }),
       roadPath,
       trailPath,

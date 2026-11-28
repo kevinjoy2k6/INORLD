@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ROADS, SIGNS, GAS_STATIONS, regionAt } from './WorldAtlas.js';
+import { ROADS, SIGNS, GAS_STATIONS, regionAt } from './Atlas.js';
 
 /* ------------------------------------------------------------------ *
  *  small helpers

@@ -22,7 +22,7 @@
 
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { WORLD, WATCHTOWERS, GAS_STATIONS, SIGNS, regionAt } from './WorldAtlas.js';
+import { WORLD, WATCHTOWERS, GAS_STATIONS, SIGNS, regionAt } from './Atlas.js';
 
 /* ------------------------------------------------------------------ *\
  *  Palette

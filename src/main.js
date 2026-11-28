@@ -24,7 +24,7 @@ import { StyleDNA } from './StyleDNA.js';
 import { WaterSystem } from './WaterSystem.js';
 import { StyleOverhaul, applyStylePalette } from './StyleOverhaul.js';
 import { OverlandStyle } from './OverlandStyle.js';
-import { regionAt } from './WorldAtlas.js';
+import { MAP, SEED, regionAt } from './Atlas.js';
 import {
 
 
@@ -171,6 +171,35 @@ function detectTestMode() {
 
 const TEST_MODE = detectTestMode();
 
+/* ---- expedition map --------------------------------------------------
+ * The world is generated as soon as this module runs, long before the lobby's
+ * start button, so switching maps is a reload with a different `?map=` rather
+ * than a live rebuild of two square kilometres of heightfield. The valley is
+ * the default for any link without the parameter.
+ * ------------------------------------------------------------------ */
+try {
+  window.__map = { id: MAP.id, label: MAP.label };
+  for (const button of document.querySelectorAll('[data-map]')) {
+    const active = button.dataset.map === MAP.id;
+    button.classList.toggle('primary', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    button.addEventListener('click', () => {
+      const next = button.dataset.map;
+      if (!next || next === MAP.id) return;
+      const url = new URL(window.location.href);
+      if (next === 'valley') url.searchParams.delete('map');
+      else url.searchParams.set('map', next);
+      window.location.href = url.toString();
+    });
+  }
+  const mapNote = document.getElementById('map-note');
+  if (mapNote) {
+    mapNote.textContent = `${MAP.label} loaded. Switching a map reloads the expedition.`;
+  }
+} catch {
+  /* no lobby on this page: the URL parameter still selected the world */
+}
+
 function showFatal(message, detail) {
   const overlay = document.getElementById('fatal');
   document.getElementById('fatal-message').textContent = message;
@@ -252,7 +281,7 @@ const quality = new QualityManager(renderer, scene, initialTier);
 // Say what the game detected, so a weak GPU is never a mystery.
 if (bootDetail) {
   bootDetail.textContent =
-    `${quality.tier} TIER · ${window.innerWidth}×${window.innerHeight} · ` +
+    `${MAP.label.toUpperCase()} · ${quality.tier} TIER · ${window.innerWidth}×${window.innerHeight} · ` +
     `${(window.devicePixelRatio || 1).toFixed(1)}× DPR`;
 }
 scene.fog.near = quality.settings.fogNear;
@@ -360,7 +389,7 @@ const terrain = new TerrainSystem({
   scene,
   world,
   groundMaterial,
-  seed: 20261113,
+  seed: SEED,
   testMode: TEST_MODE,
 });
 
@@ -441,7 +470,7 @@ rutSystem.attachVehicle(vehicle);
  * ================================================================== */
 
 const networkManager = new NetworkManager({
-  worldSeed: 20261113,
+  worldSeed: SEED,
   terrain,
   vehicle,
   trailer,

@@ -63,8 +63,11 @@ html, body {
   position: fixed;
   inset: 0;
   display: grid;
-  place-content: center;
+  /* `safe` keeps a card taller than a short window scrollable instead of
+     clipping its top out of reach, now that the lobby carries a map picker. */
+  place-content: safe center;
   align-items: center;
+  overflow-y: auto;
   padding: 20px;
   background: radial-gradient(circle at 50% 40%, #1b2530, #0b0f14 70%);
   z-index: 60;

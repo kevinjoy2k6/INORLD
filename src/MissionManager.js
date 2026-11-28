@@ -21,7 +21,7 @@
  * ========================================================================== */
 
 import * as THREE from 'three';
-import { WATCHTOWERS } from './WorldAtlas.js';
+import { WATCHTOWERS } from './Atlas.js';
 import * as CANNON from 'cannon-es';
 
 const BUNDLES_NEEDED = 2;

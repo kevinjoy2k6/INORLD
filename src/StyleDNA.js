@@ -14,7 +14,7 @@
  * ========================================================================== */
 
 import * as THREE from 'three';
-import { regionAt } from './WorldAtlas.js';
+import { regionAt } from './Atlas.js';
 
 /* ------------------------------------------------------------------ *
  *  toon ramp

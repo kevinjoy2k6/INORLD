@@ -18,6 +18,10 @@
  * character all stretch together: the same valley, with hills 3.2x longer
  * and settlements 3.2x further apart.
  */
+export const ID = 'valley';
+export const LABEL = 'Highland Valley';
+export const SEED = 20261113;
+
 export const WORLD_SCALE = 3.2;
 
 export const WORLD = {
@@ -51,6 +55,8 @@ export const REGIONS = [
       // phase exposure, so the old 1.02 lifted the whole meadow into the haze.
       exposure: 1.0,
       bloom: 0.12,
+      // Broad sage patches through the sand (see TerrainSystem's ground paint).
+      sage: true,
     },
     // Rolling and soft: squash the amplitude of the base noise.
     shape(h, x, z) {
@@ -102,6 +108,8 @@ export const REGIONS = [
       // exposure is what keeps the ridge faceted instead of paper white.
       exposure: 0.93,
       bloom: 0.11,
+      // The height the ridge starts holding snow at, in metres.
+      snowLine: 30,
     },
     shape(h, x, z) {
       const lift = Math.pow(Math.max(0, (z - 130) / 190), 1.6) * 26;

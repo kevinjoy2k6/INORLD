@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { REGIONS, ROADS, regionAt, WORLD, WORLD_SCALE } from './WorldAtlas.js';
+import { REGIONS, ROADS, regionAt, WORLD, WORLD_DEF, WORLD_SCALE, SEED } from './Atlas.js';
 import {
   shapeProvingGround,
   resolveDatum,
@@ -341,7 +341,7 @@ const PATH_SPACING = 40;
 const UNMARKED_TRAILS = new Set(['quarry-switchbacks', 'ridge-traverse', 'river-run']);
 
 export class TerrainSystem {
-  constructor({ scene, world, seed = 20261113, groundMaterial, testMode = false }) {
+  constructor({ scene, world, seed = SEED, groundMaterial, testMode = false }) {
     this.testMode = !!testMode;
     this.scene = scene;
     this.world = world;
@@ -367,6 +367,21 @@ export class TerrainSystem {
     this.noiseC = makeNoise2D(this.seed + 15485863);
     this.noiseD = makeNoise2D(this.seed + 32452843);
     this.random = mulberry32(this.seed ^ 0x9e3779b9);
+
+    // A world brings the parts of itself that are code rather than data: its
+    // landform, its water line, its local trails and its spawn. The valley
+    // brings none and falls through to the built-in routines below.
+    this.worldDef = WORLD_DEF || {};
+    this._landform = {
+      noiseA: this.noiseA,
+      noiseB: this.noiseB,
+      noiseC: this.noiseC,
+      noiseD: this.noiseD,
+      fbm,
+      smoothstep,
+      lerp,
+      WORLD_SCALE,
+    };
 
     this.winchAnchors = [];
     // One collider list per stand (green firs, gold larches). Density thinning
@@ -497,48 +512,65 @@ export class TerrainSystem {
   /* ---------------- layout ---------------- */
 
   _buildTrailLayout() {
-    // A loop through the valley, dipping through the river twice.
-    const loop = [
-      [-152, -54], [-126, -40], [-104, -34], [-72, -32], [-40, -30],
-      [-16, -26], [2, -18], [16, -2], [34, 16], [54, 34], [66, 58],
-      [56, 84], [26, 96], [-8, 92], [-46, 78], [-80, 58], [-108, 30],
-      [-134, 2], [-152, -54],
-    ];
-    // A spur climbing toward the alpine shelf.
-    const spur = [[34, 16], [58, 12], [84, 22], [104, 44]];
+    const paths = [];
+    const local = this.worldDef.localTrails;
 
-    // The main network from the atlas grades corridors through every region.
-    this.pathWidths = [3.4, 3.0];
-    // The loop and spur above are authored in the atlas' 640 m design space
-    // like everything else, so they have to be stretched with the world —
-    // otherwise they stay a tiny ring in the middle of a 2 km map.
-    const scalePath = (path) => path.map(([x, z]) => [x * WORLD_SCALE, z * WORLD_SCALE]);
-    this.pathNames = ['valley-loop', 'meadow-spur'];
-    const paths = [scalePath(loop), scalePath(spur)];
+    if (local) {
+      // A world that ships its own unmarked trails authored them in metres.
+      this.pathWidths = [];
+      this.pathNames = [];
+      for (const trail of local) {
+        paths.push(trail.points.map(([x, z]) => [x, z]));
+        this.pathWidths.push(trail.width);
+        this.pathNames.push(trail.id);
+      }
+    } else {
+      // A loop through the valley, dipping through the river twice.
+      const loop = [
+        [-152, -54], [-126, -40], [-104, -34], [-72, -32], [-40, -30],
+        [-16, -26], [2, -18], [16, -2], [34, 16], [54, 34], [66, 58],
+        [56, 84], [26, 96], [-8, 92], [-46, 78], [-80, 58], [-108, 30],
+        [-134, 2], [-152, -54],
+      ];
+      // A spur climbing toward the alpine shelf.
+      const spur = [[34, 16], [58, 12], [84, 22], [104, 44]];
+
+      // The main network from the atlas grades corridors through every region.
+      this.pathWidths = [3.4, 3.0];
+      // The loop and spur above are authored in the atlas' 640 m design space
+      // like everything else, so they have to be stretched with the world —
+      // otherwise they stay a tiny ring in the middle of a 2 km map.
+      const scalePath = (path) => path.map(([x, z]) => [x * WORLD_SCALE, z * WORLD_SCALE]);
+      this.pathNames = ['valley-loop', 'meadow-spur'];
+      paths.push(scalePath(loop), scalePath(spur));
+    }
     for (const road of ROADS) {
       paths.push(road.points);
       this.pathWidths.push(road.width);
       this.pathNames.push(road.id);
     }
 
-    // River Run follows the river's own meander at a fixed offset on the north
-    // bank. Authored as a straight line in the atlas it spent its length in up
-    // to 3.5 m of water; the bank is dry and still hugs the river.
-    const bank = [];
-    for (let x = -this.halfSize + 90; x <= this.halfSize - 90; x += 60) {
-      bank.push([x, clampNumber(
-        this.riverZ(x) + this.riverHalfWidthAt(x) + 20,
-        -this.halfSize + 70,
-        this.halfSize - 70,
-      )]);
+    if (this.worldDef.bankTrail !== false) {
+      // River Run follows the river's own meander at a fixed offset on the north
+      // bank. Authored as a straight line in the atlas it spent its length in up
+      // to 3.5 m of water; the bank is dry and still hugs the river.
+      const bank = [];
+      for (let x = -this.halfSize + 90; x <= this.halfSize - 90; x += 60) {
+        bank.push([x, clampNumber(
+          this.riverZ(x) + this.riverHalfWidthAt(x) + 20,
+          -this.halfSize + 70,
+          this.halfSize - 70,
+        )]);
+      }
+      paths.push(bank);
+      this.pathWidths.push(3.4);
+      this.pathNames.push('river-run');
     }
-    paths.push(bank);
-    this.pathWidths.push(3.4);
-    this.pathNames.push('river-run');
 
     // The unmarked trails must join the network rather than stop in a field.
+    const unmarked = this.worldDef.unmarked || UNMARKED_TRAILS;
     for (let i = 0; i < paths.length; i += 1) {
-      if (UNMARKED_TRAILS.has(this.pathNames[i])) paths[i] = this._linkEnds(paths[i], paths);
+      if (unmarked.has(this.pathNames[i])) paths[i] = this._linkEnds(paths[i], paths);
     }
 
     // Resample to a workable spacing. Atlas waypoints are up to 158 m apart, so
@@ -748,6 +780,8 @@ export class TerrainSystem {
   }
 
   riverZ(x) {
+    const custom = this.worldDef.riverZ;
+    if (custom) return custom(x);
     const dx = x / WORLD_SCALE;
     return WORLD_SCALE * (
       -34 + 15 * Math.sin(dx * 0.0085 + 0.4)
@@ -758,6 +792,8 @@ export class TerrainSystem {
 
   /** Half-width in world metres; the eastern reach opens into an estuary. */
   riverHalfWidthAt(x) {
+    const custom = this.worldDef.riverHalfWidthAt;
+    if (custom) return custom(x);
     const dx = x / WORLD_SCALE;
     const estuary = smoothstep(185, 318, dx);
     const width = 6.2
@@ -767,6 +803,8 @@ export class TerrainSystem {
     return width * WORLD_SCALE;
   }
   bogCentre() {
+    const custom = this.worldDef.bogCentre;
+    if (custom) return custom();
     return { x: -78 * WORLD_SCALE, z: -62 * WORLD_SCALE };
   }
 
@@ -774,6 +812,8 @@ export class TerrainSystem {
 
   /** A new, domain-warped landscape; all fields are deterministic in metres. */
   _baseHeight(xMetres, zMetres) {
+    const landform = this.worldDef.baseHeight;
+    if (landform) return landform(this._landform, xMetres, zMetres);
     const a = this.noiseA;
     const b = this.noiseB;
     const c = this.noiseC;
@@ -1123,6 +1163,11 @@ export class TerrainSystem {
           key = 'mud';
         } else if (trail.distance < trail.width * 0.95) {
           key = 'trail';
+        } else if (region.ground) {
+          // A world can describe its own surfaces instead of naming a region.
+          const ground = region.ground;
+          key = ground.base || 'sand';
+          if (slope > (ground.steepAbove ?? 0.6)) key = ground.steep || 'rock';
         } else if (region.id === 'canyon') {
           key = slope > 0.38 || h > 17 + patch * 5 ? 'rock' : 'sand';
         } else if (region.id === 'coast') {
@@ -1209,6 +1254,21 @@ export class TerrainSystem {
 
   _resolveSpawn() {
     if (this.testMode) return spawnPoint(this);
+
+    // A world can say where the expedition starts: a named trail, and how far
+    // along it in resampled waypoints.
+    const spec = this.worldDef.spawn;
+    if (spec) {
+      const index = this.pathNames.indexOf(spec.trail);
+      const start = this.trailPoints[index >= 0 ? index : 0];
+      const at = Math.min(Math.max(1, spec.at ?? 7), start.length - 2);
+      const [x, z] = start[at];
+      const next = start[at + 1] || start[at - 1] || start[0];
+      return {
+        position: new THREE.Vector3(x, this.getHeightAt(x, z) + 1.4, z),
+        heading: Math.atan2(next[0] - x, next[1] - z),
+      };
+    }
 
     // Start on the valley highway, in the meadow, facing up the road.
     const path = this.trailPoints[2] || this.trailPoints[0];
@@ -1315,14 +1375,17 @@ export class TerrainSystem {
         // Snow only where the alpine ridge owns the ground. An altitude-only
         // rule whitened the meadow's hills too, which read as fog damage once
         // the rest of the map became red rock.
-        const snowBlend = region.id === 'alpine' ? smoothstep(30, 52, h) : 0;
+        // A region with a snow line paints one; the valley's alpine ridge has
+        // it, the dune sea has none.
+        const snowLine = region.palette.snowLine;
+        const snowBlend = snowLine !== undefined ? smoothstep(snowLine, snowLine + 22, h) : 0;
         if (snowBlend > 0 && key !== 'snow') color.lerp(tint.setHex(BIOMES.snow.color), snowBlend * 0.85);
 
         // Alpine faces: snow only holds on the shallows, and a uniform white
         // field has no facets to read under a bright sky. Steep snow loses
         // colour to wet rock the way real ridges do. Paint only — the biome
         // still owns grip, sinkage and the spray the tyres throw.
-        if (key === 'snow' && region.id === 'alpine') {
+        if (key === 'snow' && snowLine !== undefined) {
           const rockFace = smoothstep(0.28, 0.75, this.slopeGrid[index]);
           color.lerp(tint.setHex(0x98a4ae), rockFace * 0.82);
         }
@@ -1335,7 +1398,7 @@ export class TerrainSystem {
         // Broad sage patches through the sand. The ground stays desert; the
         // green is sparse scrub cover, the same weight in every region, so a
         // drive across the map never crosses into a different-looking world.
-        if (region.id === 'meadow' && key !== 'water' && key !== 'mud' && key !== 'snow' && key !== 'trail') {
+        if (region.palette.sage && key !== 'water' && key !== 'mud' && key !== 'snow' && key !== 'trail') {
           const patch = this.noiseD(x * 0.012 + 40, z * 0.012 - 15);
           const green = THREE.MathUtils.clamp((patch + 0.22) * 1.9, 0, 1);
           if (green > 0) {
@@ -1818,7 +1881,7 @@ export class TerrainSystem {
     const poleMaterial = new THREE.MeshStandardMaterial({ color: 0x6d5433, roughness: 0.9, flatShading: true });
 
     // Counts scale with the map area, or 2 km reads as an empty plain.
-    const TREES = 9000;
+    const TREES = this.worldDef.trees ?? 9000;
     const BOULDERS = 900;
     const POLES = 260;
     const PEBBLES = 26000;
@@ -1852,7 +1915,14 @@ export class TerrainSystem {
       if (h < 3.2 || h > 40) continue;
       if (this.inProvingGround(x, z)) continue;
       if (slope > 0.42) continue;
-      if (key === 'mud' || key === 'water' || key === 'sand') continue;
+      if (key === 'mud' || key === 'water') continue;
+      if (key === 'sand') {
+        // Sparse scrub on a dune sea; the valley plants nothing on sand. The
+        // draw only happens where a world asked for sand trees, so the
+        // valley's scatter sequence is untouched.
+        const chance = this.worldDef.sandTrees ?? 0;
+        if (chance <= 0 || random() > chance) continue;
+      }
       if (this.waterGrid[index] > 0) continue;
       // Trees stop at the shoulder. Five metres of clearance left every trail
       // through the valley a bare corridor; two is enough for the truck.

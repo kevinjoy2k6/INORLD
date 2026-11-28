@@ -15,7 +15,7 @@
 
 import * as THREE from 'three';
 import { BIOMES } from './TerrainSystem.js';
-import { REGIONS } from './WorldAtlas.js';
+import { REGIONS } from './Atlas.js';
 
 export const PALETTE = {
   grassLit: 0xf3b552,

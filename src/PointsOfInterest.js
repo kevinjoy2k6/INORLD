@@ -13,7 +13,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ROADS, regionAt } from './WorldAtlas.js';
+import { ROADS, regionAt } from './Atlas.js';
 import {
   createStoneMaterials,
   castleTower,

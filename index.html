@@ -9,7 +9,7 @@
     />
     <meta name="theme-color" content="#0d1117" />
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./styles.css?v=11" />
+    <link rel="stylesheet" href="./styles.css?v=12" />
     <link rel="stylesheet" href="./src/hud-styles.css?v=5" />
     <title>Over The Hill — Co-Op Off-Road Expedition</title>
   </head>
@@ -57,6 +57,15 @@
             />
             <button data-lobby="join-go" class="lobby-btn accent">CONNECT</button>
           </div>
+        </div>
+
+        <div class="lobby-section">
+          <div class="lobby-section-head">EXPEDITION MAP</div>
+          <div class="play-row">
+            <button class="lobby-btn ghost" data-map="valley">HIGHLAND VALLEY</button>
+            <button class="lobby-btn ghost" data-map="dunes">DUNE SEA</button>
+          </div>
+          <p class="lobby-note" id="map-note">Loading the expedition map…</p>
         </div>
 
         <div class="lobby-footer">
@@ -249,6 +258,6 @@
     <!-- PeerJS is a UMD/IIFE bundle with no ESM exports; load it classic-style
          so it can assign window.Peer before the module graph runs. -->
     <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.1/dist/peerjs.min.js"></script>
-    <script type="module" src="./src/main.js?v=13"></script>
+    <script type="module" src="./src/main.js?v=14"></script>
   </body>
 </html>
