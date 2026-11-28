@@ -1640,3 +1640,28 @@ body.photo-active #xh-touch {
 .xh-progress {
   background: rgba(0, 0, 0, 0.45);
 }
+
+/* ------------------------------------------------------------------ */
+/*  Refused selection                                                  */
+/*                                                                     */
+/*  An interlock refusal is not a dead button: the control that said no  */
+/*  flashes and the toast says why. Rust, not amber — amber already     */
+/*  means "this is engaged", and a refusal has to read the other way.   */
+/* ------------------------------------------------------------------ */
+
+@keyframes xh-refused {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  60% { transform: translateX(3px); }
+  80% { transform: translateX(-2px); }
+}
+
+.xh-refused {
+  animation: xh-refused 320ms ease-in-out;
+  border-color: var(--xh-rust) !important;
+  box-shadow: 0 0 0 1px rgba(217, 83, 79, 0.55), var(--xh-shadow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xh-refused { animation: none; }
+}

@@ -514,9 +514,12 @@ export class ExpeditionHUD {
     /* ---- drivetrain switches ---- */
     this._onClick('[data-xh-switch="range"]', () => {
       const result = this.vehicle.toggleRange();
-      this.toast(result.ok
-        ? `${result.range} ${result.range === '4L' ? 'LOW RANGE' : 'HIGH RANGE'}`
-        : result.reason === 'moving' ? 'STOP TO CHANGE RANGE' : String(result.reason || 'RANGE REFUSED').toUpperCase());
+      if (result.ok) {
+        this.toast(`${result.range} ${result.range === '4L' ? 'LOW RANGE' : 'HIGH RANGE'}`);
+      } else {
+        this.toast(result.reason === 'moving' ? 'STOP TO CHANGE RANGE' : String(result.reason || 'RANGE REFUSED').toUpperCase());
+        this._flashRefused('[data-xh-switch="range"]');
+      }
     });
     this._onClick('[data-xh-switch="diff"]', () => this.toast(this.vehicle.toggleDiffLock() ? 'DIFF LOCK ON' : 'DIFF LOCK OFF'));
     this._onClick('[data-xh-switch="winch"]', () => this._toggleWinch());
@@ -577,10 +580,32 @@ export class ExpeditionHUD {
 
   _selectGear(id) {
     const labels = { N: 'NEUTRAL', R: 'REVERSE', AUTO: 'AUTOMATIC', 1: '1ST', 2: '2ND', 3: '3RD', 4: '4TH', 5: '5TH' };
-    this.vehicle.setGear(id);
+    const result = this.vehicle.setGear(id);
+    this._syncGate(this.vehicle.getTelemetry());
+    // An interlock refusal is not a dead button: the gate flashes and the toast
+    // gives the reason the box gave. Re-selecting the gear already engaged is
+    // not a refusal worth shouting about.
+    if (result && !result.ok) {
+      if (result.reason === 'already-selected') return;
+      this.toast(id === 'R' ? 'STOP TO SELECT REVERSE' : `CANNOT SELECT ${labels[id] || id}`);
+      this._flashRefused('#xh-gate');
+      this._flashRefused('.xh-mobile-gate');
+      return;
+    }
     this.audio?.clunk?.(0.7);
     this.toast(`GEAR ${labels[id] || id}`);
-    this._syncGate(this.vehicle.getTelemetry());
+  }
+
+  /** Flash the control that said no, so the refusal has a source on screen. */
+  _flashRefused(selector) {
+    const node = this.root?.querySelector(selector) ?? this.touch?.querySelector(selector);
+    if (!node) return;
+    this._refuseTimers = this._refuseTimers || new Map();
+    node.classList.remove('xh-refused');
+    void node.offsetWidth; // restart the animation when the same control refuses twice
+    node.classList.add('xh-refused');
+    window.clearTimeout(this._refuseTimers.get(selector));
+    this._refuseTimers.set(selector, window.setTimeout(() => node.classList.remove('xh-refused'), 420));
   }
 
   _startHold(key, intervalMs, fn) {
@@ -741,7 +766,10 @@ export class ExpeditionHUD {
         const action = button.dataset.xhQuick;
         if (action === 'range') {
           const result = this.vehicle.toggleRange();
-          if (!result.ok) this.toast(result.reason === 'moving' ? 'STOP TO CHANGE RANGE' : 'RANGE REFUSED');
+          if (!result.ok) {
+            this.toast(result.reason === 'moving' ? 'STOP TO CHANGE RANGE' : 'RANGE REFUSED');
+            this._flashRefused('[data-xh-quick="range"]');
+          }
           button.classList.toggle('on', this.vehicle.range === '4L');
         } else if (action === 'diff') {
           button.classList.toggle('on', this.vehicle.toggleDiffLock());

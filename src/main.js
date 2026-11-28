@@ -740,18 +740,33 @@ let timeSyncTimer = 0;
 // Shift events feed the drivetrain clunk and the soot puff.
 const originalShiftUp = vehicle.shiftUp.bind(vehicle);
 const originalShiftDown = vehicle.shiftDown.bind(vehicle);
+// Only when the box took the gear: a refused shift must not clunk, or the
+// player hears success while nothing moves.
 vehicle.shiftUp = () => {
   const result = originalShiftUp();
-  audio.clunk(0.9);
-  tactile.onGearShift();
+  if (!result || result.ok !== false) {
+    audio.clunk(0.9);
+    tactile.onGearShift();
+  }
   return result;
 };
 vehicle.shiftDown = () => {
   const result = originalShiftDown();
-  audio.clunk(0.9);
-  tactile.onGearShift();
+  if (!result || result.ok !== false) {
+    audio.clunk(0.9);
+    tactile.onGearShift();
+  }
   return result;
 };
+
+/** Keyboard shifts: a refusal gets the reason, not a "GEAR 4H3" that never happened. */
+function announceGear(result) {
+  if (result && result.ok === false) {
+    toast(result.id === 'R' ? 'STOP TO SELECT REVERSE' : `CANNOT SELECT ${result.id ?? 'GEAR'}`);
+    return;
+  }
+  toast(`GEAR ${vehicle.getTelemetry().gear}`);
+}
 
 /* ================================================================== *
  *  Phase 8 — performance governor, settings drawer, expedition HUD
@@ -852,12 +867,10 @@ window.addEventListener('keydown', (event) => {
 
   switch (event.code) {
     case 'BracketRight':
-      vehicle.shiftUp();
-      toast(`GEAR ${vehicle.getTelemetry().gear}`);
+      announceGear(vehicle.shiftUp());
       break;
     case 'BracketLeft':
-      vehicle.shiftDown();
-      toast(`GEAR ${vehicle.getTelemetry().gear}`);
+      announceGear(vehicle.shiftDown());
       break;
     case 'KeyB': {
       // Phase-7: make camp at the nearest fire — repair, refuel, skip time.
@@ -901,8 +914,7 @@ window.addEventListener('keydown', (event) => {
       break;
     }
     case 'KeyQ':
-      vehicle.shiftDown();
-      toast(`GEAR ${vehicle.getTelemetry().gear}`);
+      announceGear(vehicle.shiftDown());
       break;
     case 'ShiftLeft':
     case 'ShiftRight': {
@@ -1043,12 +1055,10 @@ function runAction(action) {
       toast(vehicle.toggleDiffLock() ? 'DIFF LOCK ON' : 'DIFF LOCK OFF');
       break;
     case 'gear-up':
-      vehicle.shiftUp();
-      toast(`GEAR ${vehicle.getTelemetry().gear}`);
+      announceGear(vehicle.shiftUp());
       break;
     case 'gear-down':
-      vehicle.shiftDown();
-      toast(`GEAR ${vehicle.getTelemetry().gear}`);
+      announceGear(vehicle.shiftDown());
       break;
     case 'psi-up':
       vehicle.adjustPSI(2);

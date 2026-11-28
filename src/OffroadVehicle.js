@@ -462,15 +462,19 @@ export class OffroadVehicle {
   setGear(id) {
     const legacy = LEGACY_GATE_TARGETS[id];
     if (legacy) {
-      this.autoMode = id === 'AUTO';
-      this.autoGear = 1;
-      this.gearbox.selectGear(legacy.gear, {
+      const auto = id === 'AUTO';
+      const result = this.gearbox.selectGear(legacy.gear, {
         speed: this.speed,
         range: legacy.range,
-        immediate: id === 'AUTO',
+        immediate: auto,
       });
+      // A refusal leaves the gate and the range exactly where they were, so the
+      // caller gets the reason and can say why instead of doing nothing.
+      if (!result.ok) return { ok: false, reason: result.reason, id };
+      this.autoMode = auto;
+      this.autoGear = 1;
       this._updateGearLabel();
-      return;
+      return { ok: true, id, label: this.gearLabel };
     }
 
     if (id === 'AUTO') {
@@ -479,28 +483,30 @@ export class OffroadVehicle {
       // A converter takes up drive without a clutch gap.
       this.gearbox.selectGear('1', { speed: this.speed, immediate: true });
       this._updateGearLabel();
-      return;
+      return { ok: true, id, label: this.gearLabel };
     }
 
-    if (!GEAR_GATE.includes(id)) return;
+    if (!GEAR_GATE.includes(id)) return { ok: false, reason: 'unknown-gear', id };
 
-    if (!this.gearbox.selectGear(id, { speed: this.speed }).ok) return;
+    const result = this.gearbox.selectGear(id, { speed: this.speed });
+    if (!result.ok) return { ok: false, reason: result.reason, id };
     this.autoMode = false;
     this.autoGear = 1;
     this.shiftCooldown = 0.35;
     this._updateGearLabel();
+    return { ok: true, id, label: this.gearLabel };
   }
 
   shiftUp() {
     const from = this.autoMode ? String(this.autoGear) : this.gearbox.targetGear;
     const index = GEAR_GATE.indexOf(from);
-    this.setGear(GEAR_GATE[Math.min(GEAR_GATE.length - 1, index + 1)]);
+    return this.setGear(GEAR_GATE[Math.min(GEAR_GATE.length - 1, index + 1)]);
   }
 
   shiftDown() {
     const from = this.autoMode ? String(this.autoGear) : this.gearbox.targetGear;
     const index = GEAR_GATE.indexOf(from);
-    this.setGear(GEAR_GATE[Math.max(0, index - 1)]);
+    return this.setGear(GEAR_GATE[Math.max(0, index - 1)]);
   }
 
   setPSI(value) {

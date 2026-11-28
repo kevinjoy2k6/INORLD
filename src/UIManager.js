@@ -595,8 +595,12 @@ export class UIManager {
   }
 
   _setGear(gear) {
-    this.vehicle.setGear(gear);
+    const result = this.vehicle.setGear(gear);
     this._syncGearButton();
+    // Say why the button did nothing; a silent no reads as a broken control.
+    if (result && !result.ok && result.reason !== 'already-selected') {
+      this._toast(gear === 'R' ? 'STOP TO SELECT REVERSE' : 'GEAR REFUSED');
+    }
   }
 
   /* ---- action handlers ---- */
