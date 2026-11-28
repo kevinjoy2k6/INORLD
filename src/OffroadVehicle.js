@@ -7,6 +7,7 @@ import {
   PSI_RANGE,
   effectiveTireRadius,
 } from './VehicleMeshBuilder.js';
+import { DefenderDrivetrain } from './DefenderDrivetrain.js';
 
 /* ------------------------------------------------------------------ *
  *  Collision groups
@@ -128,6 +129,19 @@ const GEARBOX = [
 const GEAR_ORDER = ['L-', 'L', 'L+', 'AUTO', 'H', 'R'];
 const AUTO_GEAR_INDEX = GEAR_ORDER.indexOf('AUTO');
 
+/* The legacy gate ids are a control surface, not a gearbox: they now select a
+ * gear and a transfer range on the R380/LT230 controller. `AUTO` is the
+ * torque-converter ladder and starts in 4H first; reverse stays in high range
+ * so it keeps a sane ratio. */
+const LEGACY_GEAR_TARGETS = {
+  'L-': { gear: '1', range: '4L' },
+  L: { gear: '2', range: '4L' },
+  'L+': { gear: '3', range: '4L' },
+  AUTO: { gear: '1', range: '4H' },
+  H: { gear: '5', range: '4H' },
+  R: { gear: 'R', range: '4H' },
+};
+
 const WHEELS = [
   { id: 'FL', x: -0.86, z: 1.42, steer: true, axle: 'front' },
   { id: 'FR', x: 0.86, z: 1.42, steer: true, axle: 'front' },
@@ -169,7 +183,7 @@ const TUNE = {
   maxSteerLowSpeed: 0.56,
   maxSteerHighSpeed: 0.2,
   steerRate: 3.4,
-  finalDrive: 4.1,
+  finalDrive: 3.54,
   drivetrainEfficiency: 0.88,
   idleRpm: 780,
   maxRpm: 4400,
@@ -221,6 +235,9 @@ export class OffroadVehicle {
     this.gearIndex = AUTO_GEAR_INDEX;
     this.autoGear = 1;
     this.shiftCooldown = 0;
+    // The R380/LT230 owns the ratio that reaches the wheels. It starts where
+    // the automatic gate starts, so the first frame is already driving.
+    this.gearbox = new DefenderDrivetrain({ gear: '1', range: '4H' });
     this.throttle = 0;
     this.throttleTarget = 0;
     this.brakeInput = 0;
@@ -417,9 +434,26 @@ export class OffroadVehicle {
     return this.engineOn;
   }
 
+  /**
+   * Hand a legacy gate id to the controller. Returns false when the controller
+   * refuses it — reverse while rolling, for instance — so the caller can leave
+   * the gate where it was instead of showing a gear the truck is not in.
+   */
+  _selectLegacyGear(id, { immediate = false } = {}) {
+    const target = LEGACY_GEAR_TARGETS[id];
+    if (!target) return false;
+    return this.gearbox.selectGear(target.gear, {
+      speed: this.speed,
+      range: target.range,
+      immediate,
+    }).ok;
+  }
+
   setGear(id) {
     const index = GEAR_ORDER.indexOf(id);
     if (index < 0) return;
+    // AUTO is the converter ladder, not a clutch shift: it engages at once.
+    if (!this._selectLegacyGear(id, { immediate: id === 'AUTO' })) return;
     this.gearIndex = index;
     this.autoGear = 1;
     this.shiftCooldown = 0.35;
@@ -427,14 +461,18 @@ export class OffroadVehicle {
   }
 
   shiftUp() {
-    this.gearIndex = (this.gearIndex + 1) % GEAR_ORDER.length;
+    const next = (this.gearIndex + 1) % GEAR_ORDER.length;
+    if (!this._selectLegacyGear(GEAR_ORDER[next], { immediate: GEAR_ORDER[next] === 'AUTO' })) return;
+    this.gearIndex = next;
     this.autoGear = 1;
     this.shiftCooldown = 0.35;
     this._updateGearLabel();
   }
 
   shiftDown() {
-    this.gearIndex = (this.gearIndex - 1 + GEAR_ORDER.length) % GEAR_ORDER.length;
+    const next = (this.gearIndex - 1 + GEAR_ORDER.length) % GEAR_ORDER.length;
+    if (!this._selectLegacyGear(GEAR_ORDER[next], { immediate: GEAR_ORDER[next] === 'AUTO' })) return;
+    this.gearIndex = next;
     this.autoGear = 1;
     this.shiftCooldown = 0.35;
     this._updateGearLabel();
@@ -465,6 +503,8 @@ export class OffroadVehicle {
     this.slip.fill(0);
     this.gearIndex = AUTO_GEAR_INDEX;
     this.autoGear = 1;
+    this.gearbox.reset();
+    this.gearbox.selectGear('1', { range: '4H', immediate: true });
     this.steerAngle = 0;
     // Teleporting a body does not invalidate its cached AABB, and the SAP
     // broadphase would keep pairing it from the old position.
@@ -503,6 +543,8 @@ export class OffroadVehicle {
   update(dt) {
     this.throttle = moveTowards(this.throttle, this.throttleTarget, TUNE.throttleRamp * dt);
     this._updateSteering(dt);
+    // Stepped inside the fixed step, never on a render-frame clock.
+    this.gearbox.update(dt);
     this._updateEngine(dt);
     this._sampleSuspension(dt);
     this._updateWater(dt);
@@ -579,12 +621,15 @@ export class OffroadVehicle {
           this.shiftCooldown = 0.5;
         }
       }
+      // The controller is the only ratio source, so the automatic ladder is
+      // selected through it. A converter shift has no clutch gap.
+      this.gearbox.selectGear(String(this.autoGear), { range: '4H', immediate: true });
     }
     this._updateGearLabel();
 
-    let ratio = this.currentRatio;
-    if (gear.lowRange) ratio *= gear.lowRange;
-    const totalRatio = ratio * TUNE.finalDrive;
+    // GEARBOX above now supplies labels only; the R380/LT230 owns the number
+    // that reaches the wheels.
+    const totalRatio = this.gearbox.ratio * TUNE.finalDrive;
 
     /* --- engine speed from the driven wheels, with converter slip --- */
     const driven = this.awd ? [0, 1, 2, 3] : [2, 3];
@@ -612,8 +657,12 @@ export class OffroadVehicle {
     // Engine braking: closing the throttle drags against wheel rotation.
     const engineBrake = running && this.throttle < 0.05 ? -(Math.sign(omegaAvg) || 0) * (this.rpm / TUNE.maxRpm) * 900 : 0;
 
+    // One multiply gates propulsion and engine braking together: the braking
+    // term keys off the driven shares, not the ratio, so a neutral that only
+    // zeroed the ratio would still drag the truck.
+    const driveScale = this.gearbox.driveScale;
     for (let i = 0; i < 4; i += 1) {
-      const force = axleForce * shares[i] + engineBrake * (shares[i] > 0 ? 1 : 0);
+      const force = (axleForce * shares[i] + engineBrake * (shares[i] > 0 ? 1 : 0)) * driveScale;
       this.wheelTorque[i] = force * effRadius;
     }
   }
@@ -1171,6 +1220,7 @@ export class OffroadVehicle {
       rpmPct: clamp(this.rpm / TUNE.maxRpm, 0, 1),
       gear: this.gearLabel,
       gearId: GEAR_ORDER[this.gearIndex],
+      drivetrain: this.gearbox.getTelemetry(),
       helpPing: !!this.helpPingActive,
       fuel: this.fuel,
       fuelLpm: this.fuelLpm,
