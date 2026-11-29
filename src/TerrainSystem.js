@@ -192,16 +192,21 @@ export const BIOMES = {
     key: 'sand',
     biome: 'sand',
     label: 'Sand',
-    friction: 0.46,
+    // Measured on the Dune Sea: at 0.46 grip and this much drag the truck could
+    // not hold speed on a 17 degree cross-slope — it spun up, the autobox read
+    // wheelspin as road speed and upshifted, and it died in fifth gear. It is
+    // still by far the loosest surface (hardpack 0.92, trail 0.88), but a dune
+    // is now a place to drive rather than a place to bog.
+    friction: 0.58,
     softness: 0.6,
-    viscousDrag: 380,
+    viscousDrag: 200,
     maxSinkage: 0.12,
     waterDepth: 0,
-    grip: 0.46,
+    grip: 0.58,
     sinkage: 0.12,
     dig: 0.72,
-    viscosity: 380,
-    rollResistance: 0.075,
+    viscosity: 200,
+    rollResistance: 0.045,
     color: 0xbda274,
   },
   snow: {
@@ -372,6 +377,13 @@ export class TerrainSystem {
     // landform, its water line, its local trails and its spawn. The valley
     // brings none and falls through to the built-in routines below.
     this.worldDef = WORLD_DEF || {};
+    // How far a graded track's shoulder ramps out, and how deep it may cut.
+    // The valley is happy with a 5 m shoulder; a world of ten-metre dunes is
+    // not, because the same shoulder turns every cut into a wall beside the
+    // carriageway. Worlds that need more room ask for it (see DuneAtlas).
+    this.corridorPad = this.worldDef.corridorPad ?? 5;
+    this.corridorScale = this.worldDef.corridorScale ?? 1;
+    this.maxCut = this.worldDef.maxCut;
     this._landform = {
       noiseA: this.noiseA,
       noiseB: this.noiseB,
@@ -944,6 +956,27 @@ export class TerrainSystem {
     }
     limitAll();
 
+    // A world of tall loose sand asks for its tracks never to be cut more than
+    // `maxCut` into the ground — a graded line over ten-metre dunes otherwise
+    // sits six metres under them, and the shoulder becomes a slot canyon.
+    // Raising the waypoints is only half of it: the grade limit is a promise,
+    // so the raised line is re-graded afterwards, which deepens the cut again
+    // where the ground rises faster than a track may. What is left is a shallow
+    // notch over a long ramp instead of a trench with walls.
+    if (this.maxCut !== undefined) {
+      for (let p = 0; p < this.trailPoints.length; p += 1) {
+        const path = this.trailPoints[p];
+        for (let k = 0; k < path.length; k += 1) {
+          const floor = this._shapedHeight(path[k][0], path[k][1]) - this.maxCut;
+          if (this.trailHeights[p][k] < floor) this.trailHeights[p][k] = floor;
+        }
+      }
+      for (let pass = 0; pass < 4; pass += 1) {
+        limitAll();
+        this._relaxJunctions();
+      }
+    }
+
     if (this.testMode) {
       this.provingDatum = resolveDatum((x, z) => this._baseHeight(x, z));
     }
@@ -965,13 +998,22 @@ export class TerrainSystem {
         // Flatten the corridor to the path's own grade. Roads cut wider than
         // trails so they read as graded carriageway rather than a footpath.
         const trail = this._trailFieldAt(x, z);
-        const corridor = trail.width + 5;
+        const corridor = trail.width * this.corridorScale + this.corridorPad;
         let trailWeight = 0;
         if (trail.distance < corridor) {
           // The flat core is never narrower than one grid cell: a 3 m trail in a
           // 5 m grid would otherwise have raw hillside bleeding into the
           // centreline, which showed up as a 35 degree kink in the surface.
-          const inner = Math.max(trail.width * 0.6, ELEMENT * 0.6);
+          const inner = Math.max(
+            trail.width * 0.6,
+            ELEMENT * 0.6,
+            // A world that asked for a long shoulder also gets a wide flat
+            // platform: on a narrow core the truck cuts a corner, climbs the
+            // ramp beside the track and stalls on it.
+            this.corridorScale > 1
+              ? (trail.width * this.corridorScale + this.corridorPad) * 0.5
+              : 0,
+          );
           const w = 1 - smoothstep(inner, corridor, trail.distance);
           const riverDistanceNow = Math.abs(z - this.riverZ(x));
           const riverBlend = 1 - smoothstep(

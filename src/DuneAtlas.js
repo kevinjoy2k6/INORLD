@@ -7,8 +7,9 @@
  *
  *  Four regions, each a different drive:
  *
- *    THE GREAT ERG      wind-built transverse dunes, 6-14 m of loose sand.
- *                       Low grip, high sinkage: momentum is the whole skill.
+ *    THE GREAT ERG      wind-built transverse dunes, 5-11 m of loose sand.
+ *                       Low grip, high sinkage: momentum is the whole skill,
+ *                       so no face is cut steeper than the sand can hold.
  *    BONE SALT PAN      a dead-flat hardpan — the only place on either map
  *                       where the truck can hold top gear for a kilometre.
  *    BLACK RIM          a stepped basalt escarpment, climbed by switchbacks.
@@ -250,13 +251,20 @@ function dunesLandform(ctx, x, z) {
     * (1 - smoothstep(260, 380, z));
   if (duneMask > 0) {
     // The warp bends the crest lines, so the field reads as sand ridges
-    // instead of a striped carpet. 48 design m between crests is 155 world m:
-    // long enough to build speed, short enough that the horizon stays dunes.
-    const warp = fbm(noiseC, X * 0.006 + 4, Z * 0.006 - 9, 3) * 1.6;
-    const phase = (X * 0.62 + Z * 0.78) / 30 + warp;
-    const ridge = Math.pow(0.5 + 0.5 * Math.sin(phase * Math.PI * 2), 2.4);
+    // instead of a striped carpet. It is deliberately gentle: at 1.6 and a
+    // 0.006 frequency the folds doubled the local phase gradient and cut
+    // 59 % faces (30 degrees) — steeper than sand's 24.7 degree friction angle,
+    // so every dune was a wall the truck could only dig into.
+    const warp = fbm(noiseC, X * 0.003 + 4, Z * 0.003 - 9, 3) * 0.35;
+    // 72 design m between crests is 230 world m along the wind gradient. The
+    // spacing and the crest height below are both set by one measured fact:
+    // a sunk tyre loses 22 % of its grip, and the drivetrain spins up and
+    // upshifts on anything much past 20 %. The field tops out at 21 %.
+    const phase = (X * 0.62 + Z * 0.78) / 72 + warp;
+    // 1.9 rather than 2.4 rounds the brink instead of sharpening it.
+    const ridge = Math.pow(0.5 + 0.5 * Math.sin(phase * Math.PI * 2), 1.9);
     const grain = 0.55 + 0.45 * (0.5 + 0.5 * fbm(noiseB, X * 0.028 + 7, Z * 0.028 - 4, 2));
-    const dunes = ridge * (6.5 + 7.5 * grain) + fbm(noiseB, X * 0.02, Z * 0.02, 2) * 0.8;
+    const dunes = ridge * (5.2 + 5.8 * grain) + fbm(noiseB, X * 0.02, Z * 0.02, 2) * 0.8;
     h += Math.max(0, dunes) * duneMask;
   }
 
@@ -307,6 +315,13 @@ export const WORLD_DEF = {
   localTrails: LOCAL_TRAILS,
   unmarked: new Set(['crest-run', 'rim-switchbacks']),
   bankTrail: false,
+  // The roads through the erg are graded lines over ten-metre dunes. With the
+  // valley's 5 m shoulder every cut became a slot canyon — measured 6 m walls
+  // beside a 6.5 m carriageway, and a 76 % grade at the shoulder — so this
+  // world asks for a longer ramp and caps how deep a track may cut.
+  corridorPad: 14,
+  corridorScale: 1.6,
+  maxCut: 2.4,
   // Sparse scrub instead of a forest: a dune sea with nine thousand firs in
   // it would be the valley wearing sand.
   trees: 900,

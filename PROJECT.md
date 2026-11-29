@@ -698,18 +698,51 @@ optional **`WORLD_DEF`** for the parts that are code:
 | `bankTrail` | `false` drops the River Run bank path |
 | `trees` / `sandTrees` | scatter budget; the valley's scatter sequence is untouched because no `random()` is drawn when `sandTrees` is 0 |
 | `spawn` | `{ trail, at }` — a named trail and a resampled waypoint index |
+| `corridorPad` / `corridorScale` | how far a graded track's shoulder ramps: `width × scale + pad` (valley default `0 × 1 + 5`) |
+| `maxCut` | deepest a track may be cut into the ground; waypoints are raised to that floor and re-graded |
 
 Region palettes also carry optional `snowLine` and `sage`, which replaced the
 `region.id === 'alpine'` / `'meadow'` checks in the ground paint; a region with a
 `ground` descriptor (`base`, `steepAbove`, `steep`) is classified by it instead
 of by id.
 
-**Dune Sea.** A warped transverse dune field (6–19 m crests every ~155 m, sand
-→ 0.46 friction), a dead-flat hardpack salt pan for top-gear runs, a stepped
+**Dune Sea.** A warped transverse dune field (5–11 m crests every ~230 m along
+the wind gradient), a dead-flat hardpack salt pan for top-gear runs, a stepped
 basalt rim climbing 12 → 46 m, and a 5 m-deep lake with a loop road around it.
-The Erg Highway crosses the map north-south and is dry end to end (measured: 0
-wet waypoints of 60); the lake loop fords 2 of 46. Max grade on the rim road is
-0.09. Scrub is 900 trees instead of 9 000 and only on sand.
+The Erg Highway crosses the map north-south and is dry end to end; the lake loop
+fords a 0.21 m shallows. Scrub is 900 trees instead of 9 000 and only on sand.
+
+**Driving pass (measured).** The first build was undrivable in two ways, both
+fixed by terrain rather than physics:
+
+* *Dune faces were walls.* At 1.6 warp / 30 m spacing the field cut 59 % faces
+  (30°) while a sunk tyre on sand holds about 0.36 — the truck spun all four
+  wheels and stopped dead. The field now uses a 0.35 warp, 72 m spacing and a
+  1.9 crest exponent with 5.2 + 5.8 m of grain: field grade p50 8 %, p90 17 %,
+  p99 23 %, max 33 %, and a 10 m face is climbable with a run-up (159 m of
+  face and crest at 41 km/h average, 75 km/h peak, no stalls).
+* *The trails were slot canyons.* A graded line over 10 m dunes sits up to 6 m
+  under them, and the valley's 5 m shoulder turned that into a 76 % wall beside
+  the carriageway. The dune world asks for `corridorPad 14`, `corridorScale 1.6`
+  (a 24 m shoulder, flat over the inner half) and `maxCut 2.4`, then re-grades
+  the raised line so the 0.20 grade promise still holds. Shoulder relief 6 m to
+  either side of any centreline is now ≤ 1.1 m, and no route reports a slot.
+
+Sand itself was retuned too (`BIOMES.sand` grip 0.46 → 0.58, viscosity 380 →
+200, rollResistance 0.075 → 0.045). Measured cause: on the old values the truck
+lost a 17 % cross-slope at 21 km/h in fifth, and could not restart. It is still
+the loosest surface by far (trail 0.88, hardpack 0.92).
+
+Route audit after the pass (autopilot drive, dry weather, 22 psi, 4H auto):
+
+| route | length | average | peak | stalls | worst grade |
+|---|---|---|---|---|---|
+| Rim switchbacks (centreline) | 536 m | — | — | 1 (corner-cutting bot) | 10 % on the line |
+| Pan Boulevard | 1 095 m | 73 km/h | 99 km/h | 0 | 6 % |
+| Redwater Loop | 1 549 m | 45 km/h | 58 km/h | 0 | 5 % |
+| Erg Highway | 1 066 m | 73 km/h | 85 km/h | 0 | 11 % |
+| Highway climb to the rim | 647 m (34 m up) | 60 km/h | 66 km/h | 0 | 20 % |
+| Rim Road | 640 m (34 m up) | 48 km/h | 55 km/h | 0 | 9 % |
 
 ### 9.2 Terrain constants (`TerrainSystem.js`)
 
@@ -737,7 +770,7 @@ Unmarked trails: `quarry-switchbacks`, `ridge-traverse`, `river-run`.
 Biomes (`BIOMES`, 7 keys `trail, hardpack, mud, sand, snow, rock, water`) carry
 `friction`, `softness`, `viscousDrag`, `maxSinkage`, `waterDepth`, `grip`,
 `sinkage`, `dig`, `viscosity`, `rollResistance`, `color`. Trail starts at
-grip 0.88 / viscosity 110 / rollResistance 0.028.
+grip 0.88 / viscosity 110 / rollResistance 0.028; sand is 0.58 / 200 / 0.045.
 
 Noise: seeded `mulberry32` → permutation → 2D simplex → `fbm(noise, x, y,
 octaves = 4, lacunarity = 2.03, gain = 0.5)`. Independent streams `noiseA/B/C`
@@ -1477,6 +1510,7 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | atlas relief | **the Trail Atlas got relief and places**: every facet is lambert-shaded from its three corner heights against a fixed north-west key light, tone stops widened from `0.84–1.16` to `0.66–1.40` (a `0.08` step was invisible), and the per-triangle jitter dropped because it read as corduroy on flat ground; watchtowers (cream triangle) and fuel stops (cream square) inside the 200 m frame are marked, cream so amber stays the objective, and `draw()` hands back the nearest place for the atlas header, falling back to `200 M · HEADING UP`. This cloud run measured a 267 ms build, 26 colour paths (25 before) and a 0.2–0.3 ms draw |
 | atlas range | **the Trail Atlas grew a far view**: `I` cycles 200 m / 600 m radii (1 200 m across, over half the valley), reusing the same cached facets because they are `Path2D`s in world metres — the wide frame is a scale constant, no rebuild and no extra draw cost; the scale bar now keeps a constant screen length and renames itself (about `50 M` near, `500 M` far at the 98 px canvas), and the header fallback prints the active range instead of a hard-coded `200 M` |
 | low-poly/sharp | **low-poly + crisp pass**: nine-tap unsharp-mask `ShaderPass` (strength 0.9, contrast-gated) after the grade, bloom strength cut across all phases and region palettes (0.34 → 0.16 max) with a 0.32 radius, grade contrast 1.1 → 1.16, five-sided trunks/poles, six-sided pines, 20-facet boulders, all flat-shaded |
+| dune sea drive | **a drivable dune sea**: the erg's faces were 59 % (30°, steeper than sand's ~0.36 usable friction) and every graded track cut a 6 m slot through the dunes (76 % walls beside the carriageway). Dune field re-cut to 5.2 + 5.8 m grain on 72 m spacing with a 0.35 warp and a 1.9 crest exponent, and `TerrainSystem` gained `corridorPad` / `corridorScale` / `maxCut` so a world can ask for a 24 m shoulder, a flat inner platform and a 2.4 m cut ceiling, with the raised line re-graded so the 0.20 limit still holds. Sand surface retuned (grip 0.46 → 0.58, viscosity 380 → 200, rollResistance 0.075 → 0.045) after measuring that the truck lost a 17 % cross-slope in fifth and could not restart. Shoulder relief 6 m off any centreline 6.0 m → ≤ 1.1 m; field grade max 76 % → 33 %, p99 30 % → 23 %. Autopilot audit: pan 1 095 m at 73 km/h, lake loop 1 549 m, erg highway 1 066 m, rim climb 647 m / 34 m up, rim road 640 m, dune face 159 m at 41 km/h — zero stalls on all six |
 | dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,
