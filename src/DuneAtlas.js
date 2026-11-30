@@ -322,6 +322,19 @@ export const WORLD_DEF = {
   corridorPad: 14,
   corridorScale: 1.6,
   maxCut: 2.4,
+  // A softer, lower-drag sand than the valley's. Measured on this map: at the
+  // valley's 0.46 grip and 380 drag the truck could not hold a 17 % cross-slope
+  // in fifth and could not restart on a 23 % face at any pressure. This override
+  // is scoped to this world; `BIOMES.sand` keeps the valley's original numbers.
+  surfaces: {
+    sand: {
+      friction: 0.58,
+      grip: 0.58,
+      viscosity: 200,
+      viscousDrag: 200,
+      rollResistance: 0.045,
+    },
+  },
   // Sparse scrub instead of a forest: a dune sea with nine thousand firs in
   // it would be the valley wearing sand.
   trees: 900,

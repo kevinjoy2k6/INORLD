@@ -192,21 +192,20 @@ export const BIOMES = {
     key: 'sand',
     biome: 'sand',
     label: 'Sand',
-    // Measured on the Dune Sea: at 0.46 grip and this much drag the truck could
-    // not hold speed on a 17 degree cross-slope — it spun up, the autobox read
-    // wheelspin as road speed and upshifted, and it died in fifth gear. It is
-    // still by far the loosest surface (hardpack 0.92, trail 0.88), but a dune
-    // is now a place to drive rather than a place to bog.
-    friction: 0.58,
+    // The valley's sand, unchanged: loose enough that a spinning tyre digs in
+    // and drags. A world that needs a softer sand (the Dune Sea does) overrides
+    // these fields in `WORLD_DEF.surfaces` rather than editing this table, so
+    // the valley keeps the surface its routes were tuned on.
+    friction: 0.46,
     softness: 0.6,
-    viscousDrag: 200,
+    viscousDrag: 380,
     maxSinkage: 0.12,
     waterDepth: 0,
-    grip: 0.58,
+    grip: 0.46,
     sinkage: 0.12,
     dig: 0.72,
-    viscosity: 200,
-    rollResistance: 0.045,
+    viscosity: 380,
+    rollResistance: 0.075,
     color: 0xbda274,
   },
   snow: {
@@ -377,6 +376,16 @@ export class TerrainSystem {
     // landform, its water line, its local trails and its spawn. The valley
     // brings none and falls through to the built-in routines below.
     this.worldDef = WORLD_DEF || {};
+    // A world may retune a surface's physics without editing the shared table:
+    // the dune sea runs a softer, faster sand, while the valley keeps the sand
+    // its own routes were measured on. The merge happens once, at build time,
+    // so the physics tick still reads one object per biome.
+    this.surfaces = Object.create(null);
+    for (const key of BIOME_KEYS) {
+      const base = BIOMES[key];
+      const override = this.worldDef.surfaces && this.worldDef.surfaces[key];
+      this.surfaces[key] = override ? Object.freeze({ ...base, ...override }) : base;
+    }
     // How far a graded track's shoulder ramps out, and how deep it may cut.
     // The valley is happy with a 5 m shoulder; a world of ten-metre dunes is
     // not, because the same shoulder turns every cut into a wall beside the
@@ -440,7 +449,7 @@ export class TerrainSystem {
     // brick". Pre-built so the physics tick never allocates a surface object.
     this._grassSurfaces = Object.create(null);
     for (const key of ['trail', 'hardpack', 'sand', 'rock']) {
-      const base = BIOMES[key];
+      const base = this.surfaces[key];
       this._grassSurfaces[key] = {
         ...base,
         grip: base.grip * 0.95,
@@ -1264,7 +1273,7 @@ export class TerrainSystem {
   getSurfaceAt(x, z) {
     const index = this._indexAt(x, z);
     const key = BIOME_KEYS[this.biomeGrid[index]];
-    const base = BIOMES[key] || BIOMES.hardpack;
+    const base = this.surfaces[key] || this.surfaces.hardpack;
     const grassy = this.foliageMask[index] > 0 ? this._grassSurfaces[key] : null;
     const surface = grassy || base;
     const waterDepth = this.waterGrid[index];

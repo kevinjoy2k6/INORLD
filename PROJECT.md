@@ -700,6 +700,7 @@ optional **`WORLD_DEF`** for the parts that are code:
 | `spawn` | `{ trail, at }` — a named trail and a resampled waypoint index |
 | `corridorPad` / `corridorScale` | how far a graded track's shoulder ramps: `width × scale + pad` (valley default `0 × 1 + 5`) |
 | `maxCut` | deepest a track may be cut into the ground; waypoints are raised to that floor and re-graded |
+| `surfaces` | per-biome physics override, merged once over `BIOMES` for this world only (the dune sea's sand) |
 
 Region palettes also carry optional `snowLine` and `sage`, which replaced the
 `region.id === 'alpine'` / `'meadow'` checks in the ground paint; a region with a
@@ -728,16 +729,19 @@ fixed by terrain rather than physics:
   the raised line so the 0.20 grade promise still holds. Shoulder relief 6 m to
   either side of any centreline is now ≤ 1.1 m, and no route reports a slot.
 
-Sand itself was retuned too (`BIOMES.sand` grip 0.46 → 0.58, viscosity 380 →
-200, rollResistance 0.075 → 0.045). Measured cause: on the old values the truck
-lost a 17 % cross-slope at 21 km/h in fifth, and could not restart. It is still
-the loosest surface by far (trail 0.88, hardpack 0.92).
+Sand is **per world**. `BIOMES.sand` keeps the valley's original 0.46 grip / 380
+viscosity / 0.075 roll resistance — the surface the valley's river banks and
+canyon floor were graded against — and the Dune Sea opts into a looser one with
+`WORLD_DEF.surfaces.sand` (0.58 / 200 / 0.045). Measured cause on this map: at
+0.46 and 380 the truck lost a 17 % cross-slope at 21 km/h in fifth and could not
+restart on a 23 % face at any pressure. Sand is still the loosest surface on
+either map (trail 0.88, hardpack 0.92).
 
 Route audit after the pass (autopilot drive, dry weather, 22 psi, 4H auto):
 
 | route | length | average | peak | stalls | worst grade |
 |---|---|---|---|---|---|
-| Rim switchbacks (centreline) | 536 m | — | — | 1 (corner-cutting bot) | 10 % on the line |
+| Rim switchbacks (waypoint follower) | 513 m | 24 km/h | 46 km/h | 0 | 9.5 % |
 | Pan Boulevard | 1 095 m | 73 km/h | 99 km/h | 0 | 6 % |
 | Redwater Loop | 1 549 m | 45 km/h | 58 km/h | 0 | 5 % |
 | Erg Highway | 1 066 m | 73 km/h | 85 km/h | 0 | 11 % |
@@ -782,6 +786,23 @@ The two faces that resist every pressure are not a pressure problem. One is a
 obstructed 15.8 m up by a **mesa box collider** (a 16 m half-extent `box`
 standing in the erg), which stops the truck at 28 km/h in half a second with
 the suspension load spiking to 32.5 kN — worth knowing before blaming the sand.
+
+**Rim switchbacks (measured).** The first audit drove the switchback centreline
+with a fixed-lookahead autopilot and stalled once, because a long lookahead aims
+across a 120° hairpin instead of into it. The pass below follows the polyline
+waypoint to waypoint instead: brake into each corner, pass within 2.6 m of the
+vertex, accelerate out. Same truck (22 psi, 4H auto, dry), no reversing.
+
+| | |
+|---|---|
+| trail | 513 m of `rim-switchbacks`, 2.9 m wide |
+| time / speed | 78 s, 24 km/h average, 46 km/h peak |
+| hairpins | 4 at 115°, 122°, 122°, 124°; taken at 8.6–8.8 km/h, about 3.5 s each |
+| stalls | 0; never stopped, never reversed |
+| line | 0.0–0.1 m off the centreline on the straights, 5.8–6.7 m at each apex. The flat platform is 9.3 m half-width and a 4.4 m turning circle with a 1.7 m track sweeps about 6 m, so the corner is taken on the platform, not on the escarpment |
+| grades | 2.8 % mean over the climb, 9.5 % max (10 m window at s 370–400); the four hairpins stand on 0.4–2.2 % ground |
+| elevation | 7.3 m at the foot → 20.1 m at the top (+12.8 m), then 2.5 m down to the rim road at [120, 505] |
+| body pitch | 12 % max, 2.2 % mean — measured from the truck, so it includes braking pitch and reads slightly above the centreline grade |
 
 ### 9.2 Terrain constants (`TerrainSystem.js`)
 
@@ -1550,6 +1571,8 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | atlas range | **the Trail Atlas grew a far view**: `I` cycles 200 m / 600 m radii (1 200 m across, over half the valley), reusing the same cached facets because they are `Path2D`s in world metres — the wide frame is a scale constant, no rebuild and no extra draw cost; the scale bar now keeps a constant screen length and renames itself (about `50 M` near, `500 M` far at the 98 px canvas), and the header fallback prints the active range instead of a hard-coded `200 M` |
 | low-poly/sharp | **low-poly + crisp pass**: nine-tap unsharp-mask `ShaderPass` (strength 0.9, contrast-gated) after the grade, bloom strength cut across all phases and region palettes (0.34 → 0.16 max) with a 0.32 radius, grade contrast 1.1 → 1.16, five-sided trunks/poles, six-sided pines, 20-facet boulders, all flat-shaded |
 | dune sea drive | **a drivable dune sea**: the erg's faces were 59 % (30°, steeper than sand's ~0.36 usable friction) and every graded track cut a 6 m slot through the dunes (76 % walls beside the carriageway). Dune field re-cut to 5.2 + 5.8 m grain on 72 m spacing with a 0.35 warp and a 1.9 crest exponent, and `TerrainSystem` gained `corridorPad` / `corridorScale` / `maxCut` so a world can ask for a 24 m shoulder, a flat inner platform and a 2.4 m cut ceiling, with the raised line re-graded so the 0.20 limit still holds. Sand surface retuned (grip 0.46 → 0.58, viscosity 380 → 200, rollResistance 0.075 → 0.045) after measuring that the truck lost a 17 % cross-slope in fifth and could not restart. Shoulder relief 6 m off any centreline 6.0 m → ≤ 1.1 m; field grade max 76 % → 33 %, p99 30 % → 23 %. Autopilot audit: pan 1 095 m at 73 km/h, lake loop 1 549 m, erg highway 1 066 m, rim climb 647 m / 34 m up, rim road 640 m, dune face 159 m at 41 km/h — zero stalls on all six |
+| dune switchbacks | **the rim hairpins driven properly**: a waypoint follower (brake to ~8.6 km/h, pass the vertex, accelerate out) completes the 513 m `rim-switchbacks` in 78 s at 24 km/h average / 46 km/h peak with 0 stalls, where the fixed-lookahead autopilot cut across the 115–124° corners and stalled. The truck tracks the centreline to 0.1 m on the straights and swings 6.7 m at the apex, still inside the 9.3 m flat platform the corridor grader lays down; grades 2.8 % mean, 9.5 % max over 10 m, +12.8 m of climb |
+| world sand | **sand becomes a per-world surface**: `BIOMES.sand` returns to the valley's 0.46 grip / 380 viscosity / 0.075 roll resistance, and `TerrainSystem` now builds `this.surfaces` from a new `WORLD_DEF.surfaces` override that the Dune Sea supplies (0.58 / 200 / 0.045), grassy variant included. Verified in both worlds: valley sand reads 0.46/380/0.075 with an unchanged boot (spawn −134.4, 6.10, −694.4; 9 000 trees, 900 boulders, 26 000 pebbles, 26 paths), dune sand 0.58/200/0.045, and a 4L/10 psi restart still crests the faces it crested before |
 | dune sea restart | **the tyre-pressure lesson, measured**: eight erg faces (23–24 % sustained, 4–10 m to the crest) driven from a standstill. Stock 4H/22 psi crests 1 of 8; 4L at 22 or 18 psi also 1 of 8; 14 psi 6 of 8, 10 psi 6 of 8 in both ranges and in 4L manual 2nd, 8 psi 6 of 8. The range is not the lever — `psiGripFactor` 0.55 → 0.82 is — and 4L manual 1st is worse (4 400 rpm limiter). The two failures at every pressure are a 39 % pitch and a mesa box collider crossing one face at 15.8 m, not sand |
 | dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |
 
