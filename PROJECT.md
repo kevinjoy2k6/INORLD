@@ -744,6 +744,45 @@ Route audit after the pass (autopilot drive, dry weather, 22 psi, 4H auto):
 | Highway climb to the rim | 647 m (34 m up) | 60 km/h | 66 km/h | 0 | 20 % |
 | Rim Road | 640 m (34 m up) | 48 km/h | 55 km/h | 0 | 9 % |
 
+**Restarting on a face (measured).** Those routes all use momentum. This test
+starts the truck at rest **on** the face: the eight steepest erg faces (a
+23–24 % sustained 20 m section, 15–17 % under the tyres at the start, 4–10 m of
+climb to the crest), brake held through a 2 s settle, then full throttle for
+12 s and no steering. Each face is driven once per setup, from the same spot.
+
+| setup | crests | speed @ 1.5 s | speed @ 3 s | stalled |
+|---|---|---|---|---|
+| 4H auto, 22 psi (stock) | 1 / 8 | 3.3 km/h | 10.6 km/h | 5.1 s |
+| 4L auto, 22 psi | 1 / 8 | 6.0 km/h | 12.2 km/h | 5.7 s |
+| 4L manual 2nd, 22 psi | 1 / 8 | 4.8 km/h | 10.1 km/h | 5.5 s |
+| 4L auto, 18 psi | 1 / 8 | 7.7 km/h | 15.2 km/h | 6.2 s |
+| 4L auto, 14 psi | 6 / 8 | 9.6 km/h | 19.2 km/h | 2.1 s |
+| 4H auto, 10 psi | 6 / 8 | 5.7 km/h | 20.5 km/h | 2.1 s |
+| 4L auto, 10 psi | 6 / 8 | 11.7 km/h | 23.8 km/h | 2.1 s |
+| 4L manual 2nd, 10 psi | 6 / 8 | 9.4 km/h | 20.9 km/h | 2.9 s |
+| 4L manual 1st, 10 psi | 1 / 8 | 10.5 km/h | 12.8 km/h | 6.3 s |
+| 4L auto, 8 psi | 6 / 8 | 12.8 km/h | 23.5 km/h | 2.2 s |
+
+**The tyres are the lever, not the range.** At stock pressure the truck does
+pull away — 3 km/h after 1.5 s — reaches about 10 km/h and then dies 8–22 m up
+with all four wheels spinning and 12–85 cm of wheel sink; low range only makes
+it spin harder off the line (6.0 km/h at 1.5 s) and crests the same single face.
+Pressure changes the outcome: `psiGripFactor` is `sqrt(20 / psi)` clamped to
+`0.72…1.45`, so sand's 0.58 grip becomes 0.55 at 22 psi, 0.61 at 18, 0.69 at 14
+and 0.82 at 10, and the 23–24 % faces need roughly 0.65 — which is why 18 psi
+still fails and 14 psi doesn't. At 10 psi the wheels no longer dig (5–8 cm, and
+20–26 km/h by 3 s) and six faces crest in 5–7 s. 4L adds nothing to that count
+in either direction: 6/8 at 10 psi with 4H auto, 4L auto and 4L manual 2nd,
+because traction in this model is `grip × psiGripFactor × load` and the range
+only changes how fast the slip is fed in. Manual 1st in low range is the worst
+of the low-pressure setups — it sits on the 4 400 rpm limiter (torque ×0.15).
+
+The two faces that resist every pressure are not a pressure problem. One is a
+39 % pitch where even 8 psi digs 43 cm and stops at 9 m. The other is
+obstructed 15.8 m up by a **mesa box collider** (a 16 m half-extent `box`
+standing in the erg), which stops the truck at 28 km/h in half a second with
+the suspension load spiking to 32.5 kN — worth knowing before blaming the sand.
+
 ### 9.2 Terrain constants (`TerrainSystem.js`)
 
 | constant | value | meaning |
@@ -1511,6 +1550,7 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | atlas range | **the Trail Atlas grew a far view**: `I` cycles 200 m / 600 m radii (1 200 m across, over half the valley), reusing the same cached facets because they are `Path2D`s in world metres — the wide frame is a scale constant, no rebuild and no extra draw cost; the scale bar now keeps a constant screen length and renames itself (about `50 M` near, `500 M` far at the 98 px canvas), and the header fallback prints the active range instead of a hard-coded `200 M` |
 | low-poly/sharp | **low-poly + crisp pass**: nine-tap unsharp-mask `ShaderPass` (strength 0.9, contrast-gated) after the grade, bloom strength cut across all phases and region palettes (0.34 → 0.16 max) with a 0.32 radius, grade contrast 1.1 → 1.16, five-sided trunks/poles, six-sided pines, 20-facet boulders, all flat-shaded |
 | dune sea drive | **a drivable dune sea**: the erg's faces were 59 % (30°, steeper than sand's ~0.36 usable friction) and every graded track cut a 6 m slot through the dunes (76 % walls beside the carriageway). Dune field re-cut to 5.2 + 5.8 m grain on 72 m spacing with a 0.35 warp and a 1.9 crest exponent, and `TerrainSystem` gained `corridorPad` / `corridorScale` / `maxCut` so a world can ask for a 24 m shoulder, a flat inner platform and a 2.4 m cut ceiling, with the raised line re-graded so the 0.20 limit still holds. Sand surface retuned (grip 0.46 → 0.58, viscosity 380 → 200, rollResistance 0.075 → 0.045) after measuring that the truck lost a 17 % cross-slope in fifth and could not restart. Shoulder relief 6 m off any centreline 6.0 m → ≤ 1.1 m; field grade max 76 % → 33 %, p99 30 % → 23 %. Autopilot audit: pan 1 095 m at 73 km/h, lake loop 1 549 m, erg highway 1 066 m, rim climb 647 m / 34 m up, rim road 640 m, dune face 159 m at 41 km/h — zero stalls on all six |
+| dune sea restart | **the tyre-pressure lesson, measured**: eight erg faces (23–24 % sustained, 4–10 m to the crest) driven from a standstill. Stock 4H/22 psi crests 1 of 8; 4L at 22 or 18 psi also 1 of 8; 14 psi 6 of 8, 10 psi 6 of 8 in both ranges and in 4L manual 2nd, 8 psi 6 of 8. The range is not the lever — `psiGripFactor` 0.55 → 0.82 is — and 4L manual 1st is worse (4 400 rpm limiter). The two failures at every pressure are a 39 % pitch and a mesa box collider crossing one face at 15.8 m, not sand |
 | dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,
