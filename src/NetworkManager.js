@@ -30,6 +30,7 @@
 
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { MAP } from './Atlas.js';
 import { PHYS_GROUPS } from './OffroadVehicle.js';
 import { VehicleMeshBuilder, PAINT_COLORS, PAINT_ORDER } from './VehicleMeshBuilder.js';
 
@@ -404,10 +405,39 @@ export class NetworkManager {
     }
   }
 
+  /**
+   * A joiner whose URL names the other world cannot be handed the host's
+   * terrain, so send it there and come back into the same room afterwards.
+   * The heightfield is built at module load, which is why this is a reload.
+   */
+  _switchToHostMap(mapId, label = '') {
+    if (this._mapSwitched) return;
+    this._mapSwitched = true;
+    try {
+      window.sessionStorage.setItem('INORLD_REJOIN', JSON.stringify({
+        code: this.roomCode,
+        name: this.localName,
+      }));
+    } catch {
+      // Private mode: the player rejoins by hand with the code on screen.
+    }
+    this._toast(`HOST IS DRIVING ${(label || mapId).toUpperCase()} — SWITCHING MAP`, 'good');
+    const params = new URLSearchParams(window.location.search);
+    params.set('map', mapId);
+    this.disconnect();
+    window.setTimeout(() => {
+      window.location.search = params.toString();
+    }, 900);
+  }
+
   _sendHostSync(conn, peerId) {
     const player = this.remotePlayers.get(peerId);
     const payload = {
       type: 'host-sync',
+      // A room is one world. The joiner checks this before it trusts the seed,
+      // the spawn or the mission state.
+      mapId: MAP.id,
+      mapLabel: MAP.label,
       worldSeed: this.worldSeed,
       players: this.players.map((p) => ({ id: p.id, name: p.name, local: !!p.local, host: !!p.host })),
       missionState: this.missionManager ? this.missionManager.getState() : null,
@@ -638,6 +668,14 @@ export class NetworkManager {
   }
 
   _applyHostSync(payload) {
+    // The host's world wins. Everything below (seed, spawn point, mission
+    // zones) describes terrain this client does not have, so a mismatch is a
+    // reload, not a merge.
+    if (payload.mapId && payload.mapId !== MAP.id) {
+      this._switchToHostMap(payload.mapId, payload.mapLabel);
+      return;
+    }
+
     // Mission first: the bridge may need to exist before we place trucks.
     if (this.missionManager) this.missionManager.setState(payload.missionState);
 

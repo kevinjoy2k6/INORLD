@@ -637,6 +637,18 @@ const ui = new UIManager({
   held,
 });
 ui.setNetworkCallbacks();
+
+/* ---- a joiner moved to the host's world comes back into the room ---- */
+try {
+  const pending = JSON.parse(window.sessionStorage.getItem('INORLD_REJOIN') || 'null');
+  if (pending && pending.code) {
+    window.sessionStorage.removeItem('INORLD_REJOIN');
+    networkManager.startJoin(pending.code, null, pending.name || 'You');
+  }
+} catch {
+  window.sessionStorage.removeItem('INORLD_REJOIN');
+}
+
 setBootProgress(0.78, 'PREPARING CONTROLS');
 
 const toastElement = document.getElementById('toast');
@@ -1576,7 +1588,7 @@ function readDriverInput(dt) {
  * ------------------------------------------------------------------- */
 const UP_AXIS = new CANNON.Vec3(0, 1, 0);
 const _upWorld = new CANNON.Vec3();
-const assist = { flip: 0, bog: 0, lastFlip: -1e9, lastBog: -1e9, tankDry: false };
+const assist = { flip: 0, bog: 0, sandSpin: 0, lastFlip: -1e9, lastBog: -1e9, lastSand: -1e9, tankDry: false };
 
 function driverAssist(dt, now, telemetry) {
   // On the roof: the chassis' local up has tipped past 70 degrees from world up.
@@ -1596,6 +1608,23 @@ function driverAssist(dt, now, telemetry) {
   if (assist.bog > 5 && now - assist.lastBog > 20000) {
     assist.lastBog = now;
     toast('BOGGED DOWN — WINCH (F) OR RESET (R)');
+  }
+
+  // Sand: a wheel spinning while the truck barely moves. On this surface
+  // the lever is tyre pressure, not throttle and not low range — the range study
+  // showed 4L crests the same faces as 4H and 10 psi crests four more of them.
+  const smax = Math.max(...(telemetry.slip || [0]));
+  const onSand = (telemetry.surface || '').toLowerCase() === 'sand';
+  if (throttling && onSand && smax > 0.45 && Math.abs(telemetry.speedKmh) < 12) {
+    assist.sandSpin += dt;
+  } else {
+    assist.sandSpin = 0;
+  }
+  if (assist.sandSpin > 1.6 && now - assist.lastSand > 15000) {
+    assist.lastSand = now;
+    toast(telemetry.psi > 16
+      ? 'WHEELS SPINNING — PRESS X TO AIR DOWN'
+      : 'WHEELS SPINNING — EASE OFF AND KEEP MOMENTUM');
   }
 
   // Dry tank: say it once, and reset the flag if the tank is refilled.

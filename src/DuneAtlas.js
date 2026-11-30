@@ -219,6 +219,10 @@ export const GAS_STATIONS = [
   { id: 'fuel-erg', name: 'Erg Sidings', x: -60, z: -160, region: 'erg', heading: 0.7 },
   { id: 'fuel-pan', name: 'Pan Crossing Fuel', x: 420, z: 85, region: 'saltpan', heading: -1.4 },
   { id: 'fuel-rim', name: 'Rim Depot', x: 60, z: 430, region: 'escarpment', heading: 2.4 },
+  // The oasis loop is 1.5 km from the nearest pump, so a lap plus the spur home
+  // was a walk. One station on the lake shore makes the whole south end a round
+  // trip on one tank.
+  { id: 'fuel-lake', name: 'Redwater Fuel', x: -560, z: -640, region: 'oasis', heading: 1.1 },
 ];
 
 export const SIGNS = [
@@ -227,6 +231,57 @@ export const SIGNS = [
   { text: 'RIM ROAD', x: 40, z: 412 },
   { text: 'REDWATER', x: -520, z: -600 },
   { text: 'LAKE LOOP', x: -830, z: -730 },
+  { text: 'WINCH LINE', x: -206, z: 96 },
+];
+
+/* ------------------------------------------------------------------ *
+ *  Missions
+ *
+ *  The valley's timber haul (a lumber mill and a broken river bridge) makes no
+ *  sense here: there is no timber and no river. The dune sea hauls fuel instead
+ *  — drums from the salt-pan dump out to the dead relay mast on the rim road,
+ *  which lights when the second load arrives.
+ * ------------------------------------------------------------------ */
+
+export const MISSIONS = {
+  haul: {
+    id: 'fuel',
+    label: 'FUEL',
+    pickupLabel: 'DEPOT',
+    pickupName: 'Pan Fuel Dump',
+    pickupRadius: 12,
+    dropLabel: 'RELAY',
+    dropName: 'Black Rim Relay',
+    dropRadius: 13,
+    sites: {
+      // On the pan boulevard and on the rim road: both are graded lines, so the
+      // zones sit on ground the truck can actually stop on.
+      pickup: { x: 700, z: 22 },
+      drop: { x: 320, z: 532 },
+    },
+    loadToast: 'LOADED 1 FUEL DRUM',
+    convoyToast: (n) => `LOADED ${n} FUEL DRUMS — CONVOY RUN`,
+    deliverToast: (d) => `DELIVERED ${d}/2 — ONE MORE LOAD`,
+    completeToast: 'RELAY LIT — RIM MAST BURNS',
+  },
+};
+
+/* ------------------------------------------------------------------ *
+ *  Winch line
+ *
+ *  A loose line of posts across the open erg. Every crest on the crossing has
+ *  something to hook on, so a truck that digs in on a face has a way out that
+ *  is not the reset key. Authored in world metres like the rest of this atlas.
+ * ------------------------------------------------------------------ */
+
+export const WINCH_LINE = [
+  { x: -720, z: -120 },
+  { x: -640, z: -40 },
+  { x: -560, z: 40 },
+  { x: -480, z: -20 },
+  { x: -400, z: 60 },
+  { x: -320, z: -10 },
+  { x: -240, z: 80 },
 ];
 
 /* ------------------------------------------------------------------ *
@@ -324,6 +379,14 @@ export const WORLD_DEF = {
   corridorScale: 1.6,
   corridorCore: 0.5,
   maxCut: 2.4,
+  // A sand sea has no buttes in the middle of it. Rock is kept out of the erg so
+  // an open-dune face is never obstructed by a 16 m box collider, and so the
+  // winch line crosses sand instead of talus.
+  mesaFreeRegions: ['erg'],
+  // No river means no ford gatehouse to ruin.
+  riverGate: false,
+  anchors: WINCH_LINE,
+  missions: MISSIONS,
   // A softer, lower-drag sand than the valley's. Measured on this map: at the
   // valley's 0.46 grip and 380 drag the truck could not hold a 17 % cross-slope
   // in fifth and could not restart on a 23 % face at any pressure. This override

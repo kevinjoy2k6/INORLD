@@ -13,7 +13,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ROADS, regionAt } from './Atlas.js';
+import { ROADS, WORLD_DEF, regionAt } from './Atlas.js';
 import {
   createStoneMaterials,
   castleTower,
@@ -165,6 +165,9 @@ export class PointsOfInterest {
   /* ---------------- river crossing ---------------- */
 
   _buildRiverGate() {
+    // A gatehouse marks a river approach. A world with no river (the dune sea's
+    // relay sits on a dry rim road) does not get one.
+    if (WORLD_DEF.riverGate === false) return;
     const zone = this.missionManager?.bridgeZone;
     if (!zone) return;
     const yaw = zone.yaw || 0;

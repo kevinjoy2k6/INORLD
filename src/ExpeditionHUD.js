@@ -124,7 +124,7 @@ export class ExpeditionHUD {
           <div class="xh-room"><span class="xh-label">Room</span><b data-xh-room>SOLO</b></div>
           <div class="xh-squad-list" data-xh-squad></div>
           <div class="xh-mission-row"><span>WATCHTOWERS</span><b data-xh-towers>0/3</b></div>
-          <div class="xh-mission-row"><span>TIMBER</span><b data-xh-timber>0/2</b></div>
+          <div class="xh-mission-row"><span data-xh-haul-label>TIMBER</span><b data-xh-timber>0/2</b></div>
           <div class="xh-mission-row"><span data-xh-next-label>NEXT</span><b data-xh-next>—</b></div>
           <div class="xh-bearing-row" data-xh-bearing-row hidden>
             <span class="xh-bearing-dial"><i data-xh-bearing>▲</i></span>
@@ -396,6 +396,7 @@ export class ExpeditionHUD {
       room: q('[data-xh-room]'),
       squad: q('[data-xh-squad]'),
       towers: q('[data-xh-towers]'),
+      haulLabel: q('[data-xh-haul-label]'),
       timber: q('[data-xh-timber]'),
       nextLabel: q('[data-xh-next-label]'),
       next: q('[data-xh-next]'),
@@ -878,12 +879,15 @@ export class ExpeditionHUD {
     refs.room.textContent = room || (this.networkManager.isHost ? 'HOSTING' : this.networkManager.isJoined ? 'JOINED' : 'SOLO');
     this._renderSquad();
 
-    const towersFound = this.missionManager.discovered ? this.missionManager.discovered.size : 0;
-    const towersTotal = this.missionManager.watchtowers ? this.missionManager.watchtowers.length : 3;
-    const timber = this.missionManager.bundlesDelivered || 0;
-    refs.towers.textContent = `${towersFound}/${towersTotal}`;
-    refs.timber.textContent = `${timber}/2`;
-    const missionPct = towersTotal + 2 > 0 ? ((towersFound + timber) / (towersTotal + 2)) * 100 : 0;
+    // One place counts the expedition: the world decides how many towers and
+    // what the haul is called, so the HUD never assumes the valley's mill.
+    const progress = this.missionManager.getProgress();
+    refs.towers.textContent = `${progress.towers}/${progress.towersTotal}`;
+    if (refs.haulLabel) refs.haulLabel.textContent = progress.haulLabel;
+    refs.timber.textContent = `${progress.bundlesDelivered}/${progress.bundlesTotal}`;
+    const missionDone = progress.towers + progress.bundlesDelivered;
+    const missionTotal = progress.towersTotal + progress.bundlesTotal;
+    const missionPct = missionTotal > 0 ? (missionDone / missionTotal) * 100 : 0;
     refs.missionBar.style.width = `${missionPct.toFixed(0)}%`;
 
     // Truck frame, shared by the bearing arrow and the chart: forward (0,0,1)

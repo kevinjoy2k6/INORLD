@@ -1,15 +1,21 @@
 /* ============================================================================
- * MissionManager — shared scouting and shared timber hauling
+ * MissionManager — shared scouting and the world's shared haul
  *
- *  SCOUT  — three Watchtowers sit on high ground. Driving inside a tower's
- *           radius marks it found for the whole squad: the beacon goes out and
- *           the world's fog is pushed back a little further for everyone.
+ *  SCOUT  — Watchtowers sit on high ground. Driving inside a tower's radius
+ *           marks it found for the whole squad: the beacon goes out and the
+ *           world's fog is pushed back a little further for everyone.
  *
- *  TIMBER — a Lumber Mill loads the logging trailer with timber bundles and a
- *           broken bridge across the river is the delivery point. A solo driver
- *           needs two trips (one bundle each); a squad of two can load both
- *           bundles in one convoy run. Delivering both permanently builds a
- *           driveable wooden bridge for every player in the room.
+ *  HAUL   — one pickup, one delivery, two loads. The valley hauls timber from a
+ *           Lumber Mill to a broken river bridge, and the second load builds the
+ *           span. The dune sea hauls fuel drums from a salt-pan dump to a dead
+ *           relay mast, and the second load lights the mast. The pickup and the
+ *           drop are the same two zones either way — a world that names
+ *           `WORLD_DEF.missions.haul` replaces the valley's mill and bridge,
+ *           including their site positions, labels and toasts.
+ *
+ *           A solo driver needs two trips (one load each); a squad of two can
+ *           load both loads in one convoy run. Finishing permanently builds the
+ *           crossing (or lights the mast) for every player in the room.
  *
  * Progress is serialised by getState()/setState() for the join handshake and
  * every change is broadcast as a `mission-event` through NetworkManager.
@@ -21,13 +27,33 @@
  * ========================================================================== */
 
 import * as THREE from 'three';
-import { WATCHTOWERS } from './Atlas.js';
+import { WATCHTOWERS, MAP, WORLD_DEF } from './Atlas.js';
 import * as CANNON from 'cannon-es';
 
 const BUNDLES_NEEDED = 2;
 const BUNDLE_MIN = 1;
 
-const STORAGE_KEY = 'INORLD_EXPEDITION';
+/* The valley's haul, and the shape every other world's haul has to fill. */
+const TIMBER_KIT = {
+  id: 'timber',
+  label: 'TIMBER',
+  pickupLabel: 'MILL',
+  pickupName: 'Lumber Mill',
+  pickupRadius: 11,
+  dropLabel: 'BRIDGE',
+  dropName: 'Broken River Bridge',
+  dropRadius: 13,
+  loadToast: 'LOADED 1 TIMBER BUNDLE',
+  convoyToast: (n) => `LOADED ${n} TIMBER BUNDLES — CONVOY RUN`,
+  deliverToast: (d) => `DELIVERED ${d}/${BUNDLES_NEEDED} — ONE MORE LOAD`,
+  completeToast: 'BRIDGE BUILT — RIVER CROSSING OPEN',
+};
+const HAUL_KIT = { ...TIMBER_KIT, ...(WORLD_DEF.missions?.haul || {}) };
+
+// Two worlds, two expeditions. The valley keeps the original key so an existing
+// save still loads; every other world gets its own, because a dune-sea save must
+// not hand the valley a lit relay mast (or the reverse).
+const STORAGE_KEY = MAP.id === 'valley' ? 'INORLD_EXPEDITION' : `INORLD_EXPEDITION_${MAP.id}`;
 const SAVE_VERSION = 1;
 
 /** Stored numbers come from a browser that may be on an older/newer build. */
@@ -55,9 +81,13 @@ export class MissionManager {
     this.groundMaterial = groundMaterial;
     this.networkManager = networkManager;
 
+    this.kit = HAUL_KIT;
     this.watchtowers = [];
     this.discovered = new Set();
 
+    // `millZone` is the haul pickup and `bridgeZone` its delivery, whatever the
+    // world calls them: the names predate the second map and every consumer
+    // (keep-outs, points of interest, the HUD) already reads them.
     this.millZone = null;
     this.bridgeZone = null;
     this.timberLoaded = false;
@@ -112,28 +142,51 @@ export class MissionManager {
       return tw;
     });
 
-    /* ---- lumber mill, on the hardpack near spawn ---- */
-    const millX = spawn.x + 8;
-    const millZ = spawn.z - 14;
-    this.millZone = {
-      id: 'mill',
-      name: 'Lumber Mill',
-      pos: new THREE.Vector3(millX, terrain.getHeightAt(millX, millZ) || 0, millZ),
-      radius: 11,
-    };
-    this._buildMill(this.millZone);
+    if (this.kit.sites) {
+      /* ---- a world that names its own pickup and drop ---- */
+      const pick = this.kit.sites.pickup;
+      const drop = this.kit.sites.drop;
+      this.millZone = {
+        id: 'pickup',
+        name: this.kit.pickupName,
+        pos: new THREE.Vector3(pick.x, terrain.getHeightAt(pick.x, pick.z) || 0, pick.z),
+        radius: this.kit.pickupRadius,
+      };
+      this.bridgeZone = {
+        id: 'drop',
+        name: this.kit.dropName,
+        pos: new THREE.Vector3(drop.x, terrain.getHeightAt(drop.x, drop.z) || 0, drop.z),
+        yaw: this.kit.sites.yaw || 0,
+        radius: this.kit.dropRadius,
+      };
+      this._bridgeSite = { pos: this.bridgeZone.pos.clone(), yaw: this.bridgeZone.yaw };
+      this._buildDepot(this.millZone);
+      this._buildRelay(this.bridgeZone);
+      this._buildRelayMast(this.bridgeZone);
+    } else {
+      /* ---- lumber mill, on the hardpack near spawn ---- */
+      const millX = spawn.x + 8;
+      const millZ = spawn.z - 14;
+      this.millZone = {
+        id: 'mill',
+        name: 'Lumber Mill',
+        pos: new THREE.Vector3(millX, terrain.getHeightAt(millX, millZ) || 0, millZ),
+        radius: 11,
+      };
+      this._buildMill(this.millZone);
 
-    /* ---- broken bridge: the nearest river crossing to spawn ---- */
-    this._bridgeSite = this._findRiverCrossing(spawn);
-    this.bridgeZone = {
-      id: 'bridge',
-      name: 'Broken River Bridge',
-      pos: this._bridgeSite.pos.clone(),
-      yaw: this._bridgeSite.yaw,
-      radius: 13,
-    };
-    this._buildBrokenBridge(this.bridgeZone);
-    this._buildBridgeSpan(this.bridgeZone);
+      /* ---- broken bridge: the nearest river crossing to spawn ---- */
+      this._bridgeSite = this._findRiverCrossing(spawn);
+      this.bridgeZone = {
+        id: 'bridge',
+        name: 'Broken River Bridge',
+        pos: this._bridgeSite.pos.clone(),
+        yaw: this._bridgeSite.yaw,
+        radius: 13,
+      };
+      this._buildBrokenBridge(this.bridgeZone);
+      this._buildBridgeSpan(this.bridgeZone);
+    }
 
     // Everything the save refers to now exists, so the last expedition can be
     // put back: towers, delivered loads and the span itself.
@@ -289,6 +342,157 @@ export class MissionManager {
   }
 
   /* ================================================================== *
+   *  fuel depot visual (a haul pickup that is not a sawmill)
+   * ================================================================== */
+
+  _buildDepot(zone) {
+    const group = new THREE.Group();
+    group.position.copy(zone.pos);
+
+    const steel = new THREE.MeshStandardMaterial({ color: 0x7a6a55, roughness: 0.85, metalness: 0.25 });
+    const rust = new THREE.MeshStandardMaterial({ color: 0x8a4a2a, roughness: 0.95 });
+    const board = new THREE.MeshStandardMaterial({ color: 0xd9c79a, roughness: 0.8 });
+
+    // The tank this site hands out, on two timber cradles.
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 2.8, 10), steel);
+    tank.rotation.z = Math.PI / 2;
+    tank.position.y = 1.3;
+    tank.castShadow = true;
+    group.add(tank);
+    for (const sx of [-1, 1]) {
+      const cradle = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.7, 1.5), rust);
+      cradle.position.set(sx, 0.35, 0);
+      group.add(cradle);
+    }
+
+    // The drum stack that shrinks as the loads are hauled away.
+    const stack = new THREE.Group();
+    stack.position.set(2.9, 0, 0.6);
+    for (let i = 0; i < 3; i += 1) {
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.95, 8), rust);
+      drum.position.set((i % 2) * 0.9, 0.48, i < 2 ? 0 : 0.85);
+      drum.castShadow = true;
+      stack.add(drum);
+    }
+    group.add(stack);
+    zone.stack = stack;
+
+    // Sign post.
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.6, 6), steel);
+    post.position.set(-1.9, 0.8, 0.7);
+    group.add(post);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.5, 0.06), board);
+    sign.position.set(-1.9, 1.5, 0.7);
+    group.add(sign);
+
+    this.scene.add(group);
+    zone.group = group;
+  }
+
+  /* ================================================================== *
+   *  dead relay mast (the delivery point before the loads arrive)
+   * ================================================================== */
+
+  _buildRelay(zone) {
+    const group = new THREE.Group();
+    group.position.copy(zone.pos);
+    group.rotation.y = zone.yaw;
+
+    const steel = new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 0.9, metalness: 0.2 });
+    const rust = new THREE.MeshStandardMaterial({ color: 0x7d4a30, roughness: 0.95 });
+    const board = new THREE.MeshStandardMaterial({ color: 0xd9c79a, roughness: 0.8 });
+
+    // A leaning, unpowered pylon: the thing the fuel runs are for.
+    const pylon = new THREE.Group();
+    pylon.rotation.z = 0.16;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.6, 0.16), steel);
+        leg.position.set(sx * 0.55, 2.8, sz * 0.55);
+        leg.castShadow = true;
+        pylon.add(leg);
+      }
+    }
+    for (const y of [1.2, 3.2, 5.0]) {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.1, 1.25), rust);
+      brace.position.y = y;
+      pylon.add(brace);
+    }
+    const deadLamp = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 0.9 }),
+    );
+    deadLamp.position.y = 5.9;
+    pylon.add(deadLamp);
+    group.add(pylon);
+
+    // An empty cradle beside the mast: where the drums go.
+    const cradle = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.4, 1.4), steel);
+    cradle.position.set(2.6, 0.5, 0);
+    cradle.receiveShadow = true;
+    group.add(cradle);
+
+    // Warning barrier at the approach.
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.1, 6), board);
+      post.position.set(side * 1.7, 1.9, -2.6);
+      group.add(post);
+    }
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.16, 0.08), new THREE.MeshStandardMaterial({ color: 0xd9922b, roughness: 0.7 }));
+    bar.position.set(0, 2.35, -2.6);
+    group.add(bar);
+
+    this.scene.add(group);
+    zone.group = group;
+  }
+
+  /* ---- the mast that appears when both loads are delivered ---- */
+
+  _buildRelayMast(zone) {
+    const mast = new THREE.Group();
+    mast.position.copy(zone.pos);
+    mast.rotation.y = zone.yaw;
+
+    const steel = new THREE.MeshStandardMaterial({ color: 0x8a8378, roughness: 0.85, metalness: 0.3 });
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: 0xffc46b,
+      emissive: 0xffa733,
+      emissiveIntensity: 1.4,
+    });
+
+    // Upright lattice, four legs and three braces.
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 7.2, 0.14), steel);
+        leg.position.set(sx * 0.72, 3.6, sz * 0.72);
+        leg.castShadow = true;
+        mast.add(leg);
+      }
+    }
+    for (const y of [1.4, 3.6, 5.8]) {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.09, 1.55), steel);
+      brace.position.y = y;
+      mast.add(brace);
+    }
+
+    // The lit lamp and its guard ring.
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 10), lampMat);
+    lamp.position.y = 7.5;
+    mast.add(lamp);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.52, 0.05, 6, 16),
+      new THREE.MeshStandardMaterial({ color: 0x5d5348, roughness: 0.9 }),
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 7.5;
+    mast.add(ring);
+
+    mast.visible = false;
+    this.scene.add(mast);
+    this.bridgeMesh = mast;
+  }
+
+  /* ================================================================== *
    *  broken bridge visual (pillars + a gap)
    * ================================================================== */
 
@@ -423,7 +627,7 @@ export class MissionManager {
 
     if (this.bundlesInTrailer > 0 && !this.bridgeBuilt) {
       const drop = nearest([this.bridgeZone]);
-      if (drop) return { kind: 'deliver', label: 'BRIDGE', ...drop };
+      if (drop) return { kind: 'deliver', label: this.kit.dropLabel, ...drop };
     }
 
     const tower = nearest(this.watchtowers, (tw) => !this.discovered.has(tw.id));
@@ -431,7 +635,7 @@ export class MissionManager {
 
     if (this.bundlesDelivered < BUNDLES_NEEDED && !this.bridgeBuilt) {
       const load = nearest([this.millZone]);
-      if (load) return { kind: 'load', label: 'MILL', ...load };
+      if (load) return { kind: 'load', label: this.kit.pickupLabel, ...load };
     }
 
     return null;
@@ -477,7 +681,7 @@ export class MissionManager {
     this.discovered.add(towerId);
     this._applyFogReveal(this.discovered.size);
 
-    this._toast(`SCOUTED ${this.discovered.size}/3 — ${tw.name.toUpperCase()}`, 'good');
+    this._toast(`SCOUTED ${this.discovered.size}/${this.watchtowers.length} — ${tw.name.toUpperCase()}`, 'good');
     this._notify();
 
     this.networkManager?.sendMissionEvent('discover', { towerId });
@@ -515,10 +719,7 @@ export class MissionManager {
     this.timberLoaded = true;
     this._syncTrailerVisual();
 
-    this._toast(
-      take > 1 ? `LOADED ${take} TIMBER BUNDLES — CONVOY RUN` : 'LOADED 1 TIMBER BUNDLE',
-      'good',
-    );
+    this._toast(take > 1 ? this.kit.convoyToast(take) : this.kit.loadToast, 'good');
     this._notify();
     this.networkManager?.sendMissionEvent('timber-load', { bundles: take });
   }
@@ -544,7 +745,7 @@ export class MissionManager {
     if (this.bundlesDelivered >= BUNDLES_NEEDED) {
       this.buildBridge(false);
     } else {
-      this._toast(`DELIVERED ${this.bundlesDelivered}/${BUNDLES_NEEDED} — ONE MORE LOAD`, 'good');
+      this._toast(this.kit.deliverToast(this.bundlesDelivered), 'good');
     }
 
     this._notify();
@@ -567,7 +768,7 @@ export class MissionManager {
     if (this.bridgeBuilt) return;
     this._applyBridgeBuilt();
 
-    this._toast('BRIDGE BUILT — RIVER CROSSING OPEN', 'good');
+    this._toast(this.kit.completeToast, 'good');
     this._notify();
     if (broadcast) this.networkManager?.sendMissionEvent('timber-deliver', { bundles: 0, delivered: BUNDLES_NEEDED });
   }
@@ -737,6 +938,7 @@ export class MissionManager {
     return {
       towers: this.discovered.size,
       towersTotal: this.watchtowers.length,
+      haulLabel: this.kit.label,
       bundlesDelivered: this.bundlesDelivered,
       bundlesTotal: BUNDLES_NEEDED,
       bridgeBuilt: this.bridgeBuilt,

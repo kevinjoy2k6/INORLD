@@ -701,6 +701,10 @@ optional **`WORLD_DEF`** for the parts that are code:
 | `corridorPad` / `corridorScale` / `corridorCore` | how far a graded track's shoulder ramps — `width × scale + pad` (valley default `width + 5`) — and how much of it stays flat, `corridorCore` as a fraction of that width (valley `0`) |
 | `maxCut` | deepest a track may be cut into the ground; waypoints are raised to that floor and re-graded |
 | `surfaces` | per-biome physics override, merged once over `BIOMES` for this world only (the dune sea's sand) |
+| `mesaFreeRegions` | region ids where `MesaField` may not stand a butte (or its oversized box collider); the dune sea excludes `erg` so an open-dune face is never blocked by scenery |
+| `riverGate` | `false` skips the ruined gatehouse `PointsOfInterest` places at the haul's delivery zone (the dune sea's relay is on a dry rim road) |
+| `anchors` | authored winch posts `[{ x, z, yaw? }]` in world metres, added to `terrain.winchAnchors` in the same non-colliding form as a route marker |
+| `missions.haul` | replaces the valley's mill-and-bridge haul: `{ id, label, pickupLabel, pickupName, pickupRadius, dropLabel, dropName, dropRadius, sites: { pickup, drop }, loadToast, convoyToast, deliverToast, completeToast }` |
 
 Region palettes also carry optional `snowLine` and `sage`, which replaced the
 `region.id === 'alpine'` / `'meadow'` checks in the ground paint; a region with a
@@ -730,6 +734,29 @@ fixed by terrain rather than physics:
   holds. Shoulder relief 6 m to either side of any centreline is now ≤ 1.1 m,
   and no route reports a slot. `maxCut` still does work of its own: without it
   the Erg Highway cuts 3.9 m at two crests instead of 2.4 m.
+
+**The dune sea's haul.** There is no timber and no river here, so the same two
+zones do a different job: `WORLD_DEF.missions.haul` moves the pickup to the Pan
+Fuel Dump (`700, 22`, on Pan Boulevard) and the delivery to the Black Rim Relay
+(`320, 532`, on Rim Road), renames every toast, and swaps the mill/bridge
+geometry for a fuel tank with a drum stack and a leaning, unpowered pylon. Two
+loads light the mast. The valley builds the mill and bridge exactly as before:
+without a `missions.haul` block the `TIMBER_KIT` defaults apply. The save key is
+per world (`INORLD_EXPEDITION` for the valley, `INORLD_EXPEDITION_dunes` here),
+so a lit relay never appears over a river bridge.
+
+**Winch line and open erg.** `WORLD_DEF.anchors` places seven posts across the
+open erg (`x −720…−240`), authored as `WINCH_LINE` and signed `WINCH LINE` at its
+east end, so a truck that digs in on a crest has something to hook on instead of the reset
+key. `WORLD_DEF.mesaFreeRegions = ['erg']` keeps `MesaField` out of the sand sea:
+no butte, and no 16 m box collider on an otherwise driveable face — that was one
+of the two faces the restart study could not crest at any pressure. The other,
+the 39 % pitch, is unchanged terrain: this pass does not re-grade the field, and
+the winch line covers the crossing rather than that exact spot.
+
+**Fuel.** A fourth station, Redwater Fuel (`-560, -640`), sits on the lake shore:
+the loop is 1.5 km from the nearest pump, so a lap and the spur home used to be a
+walk.
 
 Sand is **per world**. `BIOMES.sand` keeps the valley's original 0.46 grip / 380
 viscosity / 0.075 roll resistance — the surface the valley's river banks and
@@ -782,6 +809,14 @@ in either direction: 6/8 at 10 psi with 4H auto, 4L auto and 4L manual 2nd,
 because traction in this model is `grip × psiGripFactor × load` and the range
 only changes how fast the slip is fed in. Manual 1st in low range is the worst
 of the low-pressure setups — it sits on the 4 400 rpm limiter (torque ×0.15).
+
+**Low range on sand — decision, not a retune.** Low range stays a crawl gear and
+a descender, not a sand lever. `grip × psiGripFactor × load` is the traction term
+and 4L does not touch it; the range only feeds slip 2.7× faster at the same
+pedal, which is why 4L crests exactly the faces 4H does (6/8 at 10 psi, 1/8 at
+22 psi) and manual 1st is the worst setup tested. Nothing in `OffroadVehicle.js`
+changes: low range is for the rim descents, the switchbacks and technical rock.
+The tyres are the sand control.
 
 The two faces that resist every pressure are not a pressure problem. One is a
 39 % pitch where even 8 psi digs 43 cm and stops at 9 m. The other is
@@ -1305,7 +1340,14 @@ landscape.
 - **Rates:** `TICK_MS = 50` (20 Hz state), `RUT_BATCH_MS = 100` (10 Hz rut stamps),
   `INTERP_DELAY_MS = 110` (remote trucks render 110 ms in the past),
   `PLAYER_TIMEOUT_MS = 30000` (backgrounded tabs pause rAF).
-- **Messages:** `host-sync` (seed, players, missions, spawn), `state-tick`
+- **One map per room:** `host-sync` carries `mapId` / `mapLabel` as well as the
+  seed, players, missions and spawn. A joiner whose URL names the other world
+  cannot be handed that terrain, so `_switchToHostMap()` records the room code in
+  `sessionStorage` (`INORLD_REJOIN`), says which world the host is driving,
+  disconnects and reloads with `?map=<host world>`; `main.js` reads the pending
+  code once after the world is rebuilt and rejoins the same room. The room code
+  is never put in the URL (a shared link is someone else's room).
+- **Messages:** `host-sync` (map, seed, players, missions, spawn), `state-tick`
   (pos/quat/vel/steer/wheels/psi/paint), `rut-stamp` (`[x, z, depth, radius, yaw]`),
   `winch-event`, `fuel-transfer`, `mission-event`, `player-left`, `player-hint`.
 - **Topology:** star. The host relays joiner traffic and owns the seed, clock and
@@ -1318,15 +1360,24 @@ landscape.
 ## 16. Missions and winch
 
 `MissionManager`:
-- **Scout:** three `WATCHTOWERS` on high ground, discovery `radius 13 m`; finding
-  one clears its beacon and pushes fog back for everyone.
-- **Timber:** a Lumber Mill (`radius 11 m`) loads bundles; the broken bridge
-  (`radius 13 m`) takes delivery; `BUNDLES_NEEDED = 2`, `BUNDLE_MIN = 1` → a solo
-  driver needs two trips. Delivering both builds a driveable bridge for the room.
-  Bridge site search samples a 190 m half-extent on an 8 m grid and prefers a
-  water crossing.
+- **Scout:** the world's `WATCHTOWERS` (6 valley, 4 dune sea) on high ground,
+  discovery `radius 13 m`; finding one clears its beacon and pushes fog back for
+  everyone, and the toast counts against the real total.
+- **Haul:** one pickup and one delivery, `BUNDLES_NEEDED = 2`, `BUNDLE_MIN = 1` →
+  a solo driver needs two trips; a squad of two loads both in one run. The kit
+  (`this.kit`) names everything else. **Valley (default `TIMBER_KIT`):** a Lumber
+  Mill (`radius 11 m`) loads bundles and the broken bridge (`radius 13 m`) takes
+  delivery; delivering both builds a driveable span. Bridge site search samples a
+  190 m half-extent on an 8 m grid and prefers a water crossing. **Dune sea
+  (`WORLD_DEF.missions.haul`):** the Pan Fuel Dump loads drums and the Black Rim
+  Relay takes them; the second load lights the mast. Both worlds keep the field
+  names `millZone` (pickup) and `bridgeZone` (delivery) because keep-outs, points
+  of interest and the HUD already read them.
+- The HUD reads `getProgress()` (towers, haul label and totals) instead of
+  assuming two timber bundles, so the dune sea shows `FUEL 0/2`.
 - State crosses the wire via `getState()/setState()` and `mission-event`.
-- **Local save** (`INORLD_EXPEDITION`): scouted towers, `bundlesDelivered`, the
+- **Local save** (`INORLD_EXPEDITION` for the valley, `INORLD_EXPEDITION_<map>`
+  for every other world): scouted towers, `bundlesDelivered`, the
   bundle still on the trailer and `bridgeBuilt` are written on every change and
   replayed in `setup()` after the zones and the span exist (`_restoreLocal()` →
   `_applyBridgeBuilt()`, silent — no toasts). Unknown tower ids and out-of-range
@@ -1341,8 +1392,12 @@ landscape.
 - **Driver assist** (`driverAssist()` in `main.js`, once per frame): 1.4 s with the
   chassis up-vector below 0.35 → `ON THE ROOF — PRESS R TO RESET` (12 s cooldown);
   5 s of throttle with |speed| < 1.2 km/h → `BOGGED DOWN — WINCH (F) OR RESET (R)`
-  (20 s cooldown); tank below 1.5 L once → `TANK EMPTY — CAMP AT A FIRE (B) OR
-  REFUEL AT A STATION` (re-arms above 5 L). Every prompt names an existing key.
+  (20 s cooldown); 1.6 s of throttle on sand with max |slip| > 0.45 and |speed| <
+  12 km/h → `WHEELS SPINNING — PRESS X TO AIR DOWN` above 16 psi, else `WHEELS
+  SPINNING — EASE OFF AND KEEP MOMENTUM` (15 s cooldown, not low range: the range
+  study below shows 4L crests the same faces); tank below 1.5 L once → `TANK
+  EMPTY — CAMP AT A FIRE (B) OR REFUEL AT A STATION` (re-arms above 5 L). Every
+  prompt names an existing key.
 
 `WinchSystem`: `F` hooks the nearest cargo (teammate first, then a tree/rock/pole
 `WinchAnchor` within 18 m), `F` again releases; `E` transfers 20 L within 6 m.
@@ -1575,6 +1630,10 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | dune sea drive | **a drivable dune sea**: the erg's faces were 59 % (30°, steeper than sand's ~0.36 usable friction) and every graded track cut a 6 m slot through the dunes (76 % walls beside the carriageway). Dune field re-cut to 5.2 + 5.8 m grain on 72 m spacing with a 0.35 warp and a 1.9 crest exponent, and `TerrainSystem` gained `corridorPad` / `corridorScale` / `corridorCore` / `maxCut` so a world can ask for a 24 m shoulder, a flat inner platform and a 2.4 m cut ceiling, with the raised line re-graded so the 0.20 limit still holds. Sand surface retuned (grip 0.46 → 0.58, viscosity 380 → 200, rollResistance 0.075 → 0.045) after measuring that the truck lost a 17 % cross-slope in fifth and could not restart. Shoulder relief 6 m off any centreline 6.0 m → ≤ 1.1 m; field grade max 76 % → 33 %, p99 30 % → 23 %. Autopilot audit: pan 1 095 m at 73 km/h, lake loop 1 549 m, erg highway 1 066 m, rim climb 647 m / 34 m up, rim road 640 m, dune face 159 m at 41 km/h — zero stalls on all six |
 | dune switchbacks | **the rim hairpins driven properly**: a waypoint follower (brake to ~8.6 km/h, pass the vertex, accelerate out) completes the 513 m `rim-switchbacks` in 78 s at 24 km/h average / 46 km/h peak with 0 stalls, where the fixed-lookahead autopilot cut across the 115–124° corners and stalled. The truck tracks the centreline to 0.1 m on the straights and swings 6.7 m at the apex, still inside the 9.3 m flat platform the corridor grader lays down; grades 2.8 % mean, 9.5 % max over 10 m, +12.8 m of climb |
 | world sand | **sand becomes a per-world surface**: `BIOMES.sand` returns to the valley's 0.46 grip / 380 viscosity / 0.075 roll resistance, and `TerrainSystem` now builds `this.surfaces` from a new `WORLD_DEF.surfaces` override that the Dune Sea supplies (0.58 / 200 / 0.045), grassy variant included. Verified in both worlds: valley sand reads 0.46/380/0.075 with an unchanged boot (spawn −134.4, 6.10, −694.4; 9 000 trees, 900 boulders, 26 000 pebbles, 26 paths), dune sand 0.58/200/0.045, and a 4L/10 psi restart still crests the faces it crested before |
+| dune missions | **the dune sea runs its own haul**: `WORLD_DEF.missions.haul` moved the haul kit out of `MissionManager` — pickup and drop sites, zone radii, labels, toasts and completion — and the valley's `TIMBER_KIT` is the default, so the mill, the bridge and every measured milestone are unchanged. The dune sea hauls FUEL: Pan Fuel Dump (`700, 22`) to Black Rim Relay (`320, 532`), with a tank-and-drums depot and a leaning pylon that lights into a mast on the second load; the ruined river gatehouse is skipped there (`riverGate: false`). Save state is now keyed by world (`INORLD_EXPEDITION_dunes`), the HUD reads `getProgress()` so it shows `FUEL` and the real tower count (4, not 3), and both kits were driven end to end in a Node harness (valley: `LOADED 1 TIMBER BUNDLE` → `BRIDGE BUILT`; dunes: `LOADED 1 FUEL DRUM` → `RELAY LIT`), bridge and mast becoming visible on the second delivery |
+| dune winch line | **crests with something to hook on**: `WORLD_DEF.anchors` adds seven authored posts across the open erg (`WINCH_LINE`, −720…−240), registered as `pole` anchors with the same non-colliding body as a route marker, and signed `WINCH LINE` at its east end. `WORLD_DEF.mesaFreeRegions = ['erg']` keeps `MesaField` out of the sand sea, which removes the 16 m box collider the restart study hit 15.8 m up a face (the 39 % pitch is untouched terrain and is not re-graded); the valley passes an empty set and rebuilds the same rock. A fourth fuel stop (Redwater Fuel, −560/−640) closes the 1.5 km gap at the oasis |
+| co-op world match | **a room is one world**: `host-sync` now carries `mapId`/`mapLabel`, and a joiner on the other map is told which world the host is driving, sends the room code to `sessionStorage` (`INORLD_REJOIN`), disconnects and reloads into `?map=<host>`; `main.js` rejoins the same code once the new heightfield exists. Before this, a dune-sea host and a valley joiner shared one seed, spawn point and mission state across two different terrains |
+| sand prompts | **sand says what it wants**: 1.6 s of throttle-on-sand wheelspin (maximum slip above 0.45, under 12 km/h) prompts `PRESS X TO AIR DOWN` above 16 psi and `EASE OFF AND KEEP MOMENTUM` below it, on a 15 s cooldown, naming the key that exists. Sand also stopped staining the truck: it accumulates a pale dust film (`TactileVFX.dust`, washed off by water) instead of routing through the brown mud coat |
 | dune sea restart | **the tyre-pressure lesson, measured**: eight erg faces (23–24 % sustained, 4–10 m to the crest) driven from a standstill. Stock 4H/22 psi crests 1 of 8; 4L at 22 or 18 psi also 1 of 8; 14 psi 6 of 8, 10 psi 6 of 8 in both ranges and in 4L manual 2nd, 8 psi 6 of 8. The range is not the lever — `psiGripFactor` 0.55 → 0.82 is — and 4L manual 1st is worse (4 400 rpm limiter). The two failures at every pressure are a 39 % pitch and a mesa box collider crossing one face at 15.8 m, not sand |
 | corridor hook | **the corridor grader lost its sentinel**: the flat platform was switched on by `corridorScale > 1` (a world asking for `0.9` silently got none) and rebuilt `width × scale + pad` inline; it is now an explicit `corridorCore` fraction of the corridor, and the `maxCut` raise is three lines instead of nine. Both worlds rebuild bit-identically — valley heights/biome/water checksums and dune heights unchanged — and `maxCut` was re-checked by dropping it: only two Erg Highway crests change (3.9 m → 2.4 m of cut), so it stays |
 | dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |

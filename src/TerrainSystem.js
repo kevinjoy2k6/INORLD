@@ -2175,6 +2175,35 @@ export class TerrainSystem {
         poles += 1;
       }
     }
+    // Authored anchors: a crest with nothing to hook on is a dead end. A world
+    // can name the posts it needs, and they use the same instanced marker
+    // geometry and the same non-colliding body as a route post.
+    for (const def of this.worldDef.anchors || []) {
+      const x = def.x;
+      const z = def.z;
+      const h = this.getHeightAt(x, z);
+      if (!Number.isFinite(h)) continue;
+      const yaw = def.yaw || 0;
+
+      quaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+      position.set(x, h + 2.3, z);
+      scale.set(1, 1, 1);
+      matrix.compose(position, quaternion, scale);
+      poleMatrices.push(matrix.clone());
+
+      const body = new CANNON.Body({ mass: 0, material: this.groundMaterial });
+      body.addShape(new CANNON.Box(new CANNON.Vec3(0.16, 2.3, 0.16)));
+      body.position.set(x, h + 2.3, z);
+      body.collisionFilterGroup = 0;
+      body.collisionResponse = false;
+      body.userData = { surface: 'sand', pole: true };
+      body.aabbNeedsUpdate = true;
+      body.updateAABB();
+      this._registerPropBody(body, x, z);
+
+      this._addAnchor('pole', new THREE.Vector3(x, h, z), 0.3, body, 2.4);
+      poles += 1;
+    }
     this.stats.poles = poles;
     this.stats.anchors = this.winchAnchors.length;
 

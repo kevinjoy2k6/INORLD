@@ -363,6 +363,11 @@ export class MesaField {
     // enough that nothing large lands on the truck.
     if (spawn) this._keepOuts.push({ x: spawn.x, z: spawn.z, r: 60 });
 
+    // A world can declare whole regions rock-free. The dune sea excludes the
+    // open erg: a lone butte in a sand sea is out of place, and its oversized
+    // box collider is an invisible wall on an otherwise driveable face.
+    this._mesaFree = new Set(terrain?.worldDef?.mesaFreeRegions || []);
+
     this.group = new THREE.Group();
     this.group.name = 'RedRockCountry';
     this.group.matrixAutoUpdate = false;
@@ -460,6 +465,7 @@ export class MesaField {
   _canPlaceMesa(x, z, radius) {
     const limit = WORLD.half - radius - 24;
     if (Math.abs(x) > limit || Math.abs(z) > limit) return false;
+    if (this._mesaFree.size && this._mesaFree.has(regionAt(x, z).id)) return false;
     // Test the footprint, not just the centre: a 30 m butte whose centre sits
     // 10 m from the bank still stands in the river with its talus skirt.
     const ring = radius * 0.6;

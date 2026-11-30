@@ -116,6 +116,7 @@ export class TactileVFX {
 
     this.mud = 0; // 0..1 mud coating
     this.snow = 0; // 0..1 snow coating
+    this.dust = 0; // 0..1 sand dust film (dry, washes off, never brown)
     this.twist = 0;
     this.shake = 0;
 
@@ -259,6 +260,7 @@ export class TactileVFX {
 
     let mudGain = 0;
     let snowGain = 0;
+    let dustGain = 0;
     let wash = 0;
 
     for (let i = 0; i < 4; i += 1) {
@@ -267,7 +269,10 @@ export class TactileVFX {
       const slip = Math.min(1, Math.abs(v.slip?.[i] || 0));
       if (surf === 'mud') mudGain += 0.35 + slip * 1.6;
       else if (surf === 'snow') snowGain += 0.3 + slip * 1.2;
-      else if (surf === 'sand') mudGain += 0.08 * slip;
+      // Sand does not cake on like mud: it leaves a pale film that a wash
+      // takes straight off. Routing it through `mud` tinted the whole truck
+      // brown after a dune run.
+      else if (surf === 'sand') dustGain += 0.55 + slip * 1.1;
       else if (surf === 'water') wash += 1;
     }
 
@@ -278,6 +283,7 @@ export class TactileVFX {
 
     this.mud = THREE.MathUtils.clamp(this.mud + (mudGain * dt - wash * 1.9 * dt - 0.004 * dt), 0, 1);
     this.snow = THREE.MathUtils.clamp(this.snow + (snowGain * dt - wash * 1.9 * dt - 0.004 * dt), 0, 1);
+    this.dust = THREE.MathUtils.clamp(this.dust + (dustGain * dt - wash * 1.9 * dt - 0.02 * dt), 0, 1);
 
     const coat = this.coat;
     if (!coat) return;
@@ -285,11 +291,12 @@ export class TactileVFX {
     if (coat.rubber && coat.rubberColor) {
       const target = new THREE.Color(0x121316);
       if (this.mud > 0.02) target.lerp(new THREE.Color(0x4a3620), this.mud * 0.85);
+      if (this.dust > 0.02) target.lerp(new THREE.Color(0xcdb692), this.dust * 0.5);
       if (this.snow > 0.02) target.lerp(new THREE.Color(0xd8e4ec), this.snow * 0.8);
       coat.rubber.color.copy(target);
       // Wet mud is glossier than dry rubber, packed snow is rougher.
       coat.rubber.roughness = THREE.MathUtils.clamp(
-        coat.rubberRough - this.mud * 0.25 + this.snow * 0.04,
+        coat.rubberRough - this.mud * 0.25 + this.dust * 0.18 + this.snow * 0.04,
         0.4,
         1,
       );
@@ -298,6 +305,7 @@ export class TactileVFX {
     if (coat.plastic && coat.plasticColor) {
       const target = coat.plasticColor.clone();
       if (this.mud > 0.02) target.lerp(new THREE.Color(0x3b2a17), this.mud * 0.8);
+      if (this.dust > 0.02) target.lerp(new THREE.Color(0xd6c2a0), this.dust * 0.45);
       if (this.snow > 0.02) target.lerp(new THREE.Color(0xc9d7e0), this.snow * 0.65);
       coat.plastic.color.copy(target);
     }
@@ -504,6 +512,7 @@ export class TactileVFX {
   getStats() {
     return {
       mud: +this.mud.toFixed(2),
+      dust: +this.dust.toFixed(2),
       snow: +this.snow.toFixed(2),
       twist: +this.twist.toFixed(3),
       shake: +this.shake.toFixed(4),
