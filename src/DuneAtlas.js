@@ -318,9 +318,11 @@ export const WORLD_DEF = {
   // The roads through the erg are graded lines over ten-metre dunes. With the
   // valley's 5 m shoulder every cut became a slot canyon — measured 6 m walls
   // beside a 6.5 m carriageway, and a 76 % grade at the shoulder — so this
-  // world asks for a longer ramp and caps how deep a track may cut.
+  // world asks for a longer ramp (`width × 1.6 + 14`, flat over the inner
+  // half) and caps how deep a track may cut.
   corridorPad: 14,
   corridorScale: 1.6,
+  corridorCore: 0.5,
   maxCut: 2.4,
   // A softer, lower-drag sand than the valley's. Measured on this map: at the
   // valley's 0.46 grip and 380 drag the truck could not hold a 17 % cross-slope

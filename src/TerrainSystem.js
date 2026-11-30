@@ -386,12 +386,14 @@ export class TerrainSystem {
       const override = this.worldDef.surfaces && this.worldDef.surfaces[key];
       this.surfaces[key] = override ? Object.freeze({ ...base, ...override }) : base;
     }
-    // How far a graded track's shoulder ramps out, and how deep it may cut.
-    // The valley is happy with a 5 m shoulder; a world of ten-metre dunes is
-    // not, because the same shoulder turns every cut into a wall beside the
-    // carriageway. Worlds that need more room ask for it (see DuneAtlas).
+    // How far a graded track's shoulder ramps out (`corridor`), and how much of
+    // that width stays flat (`corridorCore`, as a fraction of it). The valley's
+    // 5 m shoulder is enough beside its tracks; a world of ten-metre dunes
+    // needs a longer ramp and a platform, so it asks for both (see DuneAtlas).
+    // `maxCut`, if set, is the deepest a track may be cut into the ground.
     this.corridorPad = this.worldDef.corridorPad ?? 5;
     this.corridorScale = this.worldDef.corridorScale ?? 1;
+    this.corridorCore = this.worldDef.corridorCore ?? 0;
     this.maxCut = this.worldDef.maxCut;
     this._landform = {
       noiseA: this.noiseA,
@@ -973,13 +975,10 @@ export class TerrainSystem {
     // where the ground rises faster than a track may. What is left is a shallow
     // notch over a long ramp instead of a trench with walls.
     if (this.maxCut !== undefined) {
-      for (let p = 0; p < this.trailPoints.length; p += 1) {
-        const path = this.trailPoints[p];
-        for (let k = 0; k < path.length; k += 1) {
-          const floor = this._shapedHeight(path[k][0], path[k][1]) - this.maxCut;
-          if (this.trailHeights[p][k] < floor) this.trailHeights[p][k] = floor;
-        }
-      }
+      this.trailPoints.forEach((path, p) => path.forEach(([x, z], k) => {
+        const floor = this._shapedHeight(x, z) - this.maxCut;
+        this.trailHeights[p][k] = Math.max(this.trailHeights[p][k], floor);
+      }));
       for (let pass = 0; pass < 4; pass += 1) {
         limitAll();
         this._relaxJunctions();
@@ -1013,15 +1012,13 @@ export class TerrainSystem {
           // The flat core is never narrower than one grid cell: a 3 m trail in a
           // 5 m grid would otherwise have raw hillside bleeding into the
           // centreline, which showed up as a 35 degree kink in the surface.
+          // A world with a long shoulder also asks for a wide platform: on a
+          // narrow core the truck cuts a corner, climbs the ramp beside the
+          // track and stalls on it.
           const inner = Math.max(
             trail.width * 0.6,
             ELEMENT * 0.6,
-            // A world that asked for a long shoulder also gets a wide flat
-            // platform: on a narrow core the truck cuts a corner, climbs the
-            // ramp beside the track and stalls on it.
-            this.corridorScale > 1
-              ? (trail.width * this.corridorScale + this.corridorPad) * 0.5
-              : 0,
+            corridor * this.corridorCore,
           );
           const w = 1 - smoothstep(inner, corridor, trail.distance);
           const riverDistanceNow = Math.abs(z - this.riverZ(x));
