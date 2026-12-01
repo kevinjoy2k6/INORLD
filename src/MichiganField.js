@@ -534,14 +534,17 @@ export class MichiganField {
       }
 
       // The garage is a service point, not just a sign: park on the forecourt
-      // and it repairs what the trail bent. Fuel comes from its pump, which is
-      // one of the map's gas stations.
+      // and it tops the tank up and clears the chassis flag the camp uses.
+      // There is no damage model to reset, so it does not claim a repair.
       const garage = POIS.find((poi) => poi.id === 'garage');
       if (garage && this._garageTimer <= 0
         && Math.hypot(px - garage.x, pz - garage.z) < (garage.radius || 20)) {
         this._garageTimer = 25;
-        if (typeof vehicle.repair === 'function') vehicle.repair();
-        this._toast('SMITHVILLE GARAGE — REPAIRED');
+        if (Number.isFinite(vehicle.fuel) && Number.isFinite(vehicle.fuelCapacity)) {
+          vehicle.fuel = Math.min(vehicle.fuelCapacity, vehicle.fuel + 25);
+        }
+        vehicle.chassisDamage = 0;
+        this._toast('SMITHVILLE GARAGE — FUEL & SERVICE');
       }
     }
   }
