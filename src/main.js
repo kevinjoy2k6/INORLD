@@ -20,6 +20,7 @@ import { ACCESSORIES, ACCESSORY_ORDER, PAINT_COLORS, PAINT_ORDER } from './Vehic
 import { Landmarks } from './Landmarks.js';
 import { PointsOfInterest } from './PointsOfInterest.js';
 import { MesaField } from './MesaField.js';
+import { MichiganField } from './MichiganField.js';
 import { StyleDNA } from './StyleDNA.js';
 import { WaterSystem } from './WaterSystem.js';
 import { StyleOverhaul, applyStylePalette } from './StyleOverhaul.js';
@@ -557,8 +558,9 @@ window.__poi = pointsOfInterest;
 
 // The red-rock country itself: terraced buttes, palm oases on the river and
 // scrub on the flats. Scenery only — the heightfield and its physics are
-// untouched, so every trail still grades and every ford still crosses.
-const mesaField = new MesaField({
+// untouched, so every trail still grades and every ford still crosses. Black
+// River has no mesas; it gets its own field of buildings and bridges instead.
+const mesaField = MAP.id === 'michigan' ? null : new MesaField({
   scene,
   terrain,
   world,
@@ -568,7 +570,21 @@ const mesaField = new MesaField({
     .filter(Boolean)
     .map((pos) => ({ x: pos.x, z: pos.z, r: 70 })),
 });
-window.__mesa = mesaField;
+if (mesaField) window.__mesa = mesaField;
+
+// Smithville, the farm, the mill, the works, the dam and the three permanent
+// crossings. Static geometry plus the upgrade crates and a working garage.
+const michiganField = MAP.id === 'michigan'
+  ? new MichiganField({
+    scene,
+    terrain,
+    world,
+    groundMaterial,
+    vehicle,
+    onToast: (message) => toast(message),
+  })
+  : null;
+if (michiganField) window.__michigan = michiganField;
 setBootProgress(0.74, 'FINISHING FORESTS & LANDMARKS');
 
 // Wire the cross-references so state-change notifications flow.
@@ -1773,7 +1789,8 @@ function frame(now) {
   // Distance LOD for props and ground cover: chunks past the fog are not drawn,
   // and chunks past the near threshold fall back to a proxy.
   terrain.updateLOD(camera);
-  mesaField.update(camera);
+  if (mesaField) mesaField.update(camera);
+  if (michiganField) michiganField.update(camera, dt, vehicle);
   // Physics streams with the truck as well: only scenery colliders within reach
   // are in the world, which takes the per-step broadphase cost from ~13 ms to
   // under 2 ms.
@@ -2107,7 +2124,8 @@ window.__perf = () => {
     buffer: [renderer.domElement.width, renderer.domElement.height],
     css: [window.innerWidth, window.innerHeight],
     dpr: window.devicePixelRatio || 1,
-    mesaTiles: mesaField.visibleChunks,
+    mesaTiles: mesaField ? mesaField.visibleChunks : null,
+    michiganBuildings: michiganField ? michiganField.sites.length : null,
     boot: bootWatch.marks.map(([label, ms]) => `${label}@${ms}ms`),
   };
   console.log('%c[INORLD] performance snapshot', 'color:#e0b076;font-weight:600', snapshot);

@@ -6,7 +6,7 @@
  * per-frame terrain sampling. The HUD calls draw() on its existing 12.5 Hz tick.
  * ========================================================================== */
 
-import { ROADS, WATCHTOWERS, GAS_STATIONS, regionAt } from './Atlas.js';
+import { ROADS, WATCHTOWERS, GAS_STATIONS, POIS, UPGRADES, regionAt } from './Atlas.js';
 
 // Two frames, one set of cached facets: the near view answers "what is under
 // the wheels", the far view answers "which way do I plan" in a 2 km valley.
@@ -30,6 +30,13 @@ const BASE_COLOURS = {
   saltpan: 0xe8e3d6,
   escarpment: 0x7a5a49,
   oasis: 0xd3bd88,
+  // Black River's grounds.
+  smithville: 0x8a8168,
+  farmland: 0x8f9a5f,
+  lumber: 0x546b45,
+  northwoods: 0x5b6f4a,
+  industry: 0x7a776c,
+  dam: 0x8d928d,
   trail: 0xc9ad79,
   mud: 0x707158,
   rock: 0x78878f,
@@ -79,6 +86,8 @@ export class TrailAtlas {
     this._places = [
       ...WATCHTOWERS.map((tower) => ({ ...tower, kind: 'tower' })),
       ...GAS_STATIONS.map((stop) => ({ ...stop, kind: 'fuel' })),
+      ...POIS.map((poi) => ({ ...poi, kind: 'poi' })),
+      ...UPGRADES.map((upgrade) => ({ ...upgrade, kind: 'upgrade' })),
     ];
   }
 
@@ -320,6 +329,22 @@ export class TrailAtlas {
         ctx.lineTo(px - 3.2 * u, py + 2.3 * u);
         ctx.closePath();
         ctx.fillStyle = CREAM;
+      } else if (place.kind === 'poi') {
+        // Named yards and crossings: a diamond, so a bridge is not mistaken
+        // for a fuel stop on a map this small.
+        ctx.beginPath();
+        ctx.moveTo(px, py - 3.4 * u);
+        ctx.lineTo(px + 3.4 * u, py);
+        ctx.lineTo(px, py + 3.4 * u);
+        ctx.lineTo(px - 3.4 * u, py);
+        ctx.closePath();
+        ctx.fillStyle = CREAM;
+      } else if (place.kind === 'upgrade') {
+        // A cooler mark than the objective amber: an upgrade is worth a detour,
+        // never the next turn.
+        ctx.beginPath();
+        ctx.arc(px, py, 2.3 * u, 0, Math.PI * 2);
+        ctx.fillStyle = '#8fd6c8';
       } else {
         ctx.beginPath();
         ctx.rect(px - 2.5 * u, py - 2.5 * u, 5 * u, 5 * u);

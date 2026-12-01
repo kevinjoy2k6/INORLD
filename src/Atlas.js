@@ -13,10 +13,12 @@
 
 import * as valley from './WorldAtlas.js';
 import * as dunes from './DuneAtlas.js';
+import * as michigan from './MichiganAtlas.js';
 
 export const MAPS = [
   { id: valley.ID, label: valley.LABEL, seed: valley.SEED, blurb: 'Meadow, canyon, alpine and coast', atlas: valley },
   { id: dunes.ID, label: dunes.LABEL, seed: dunes.SEED, blurb: 'Dunes, salt pan and a black rim', atlas: dunes },
+  { id: michigan.ID, label: michigan.LABEL, seed: michigan.SEED, blurb: 'Town, farm, mill and a broken river bridge', atlas: michigan },
 ];
 
 /** The map id in the URL, or 'valley' when it is absent or unknown. */
@@ -43,6 +45,11 @@ export const ROADS = ACTIVE.atlas.ROADS;
 export const WATCHTOWERS = ACTIVE.atlas.WATCHTOWERS;
 export const GAS_STATIONS = ACTIVE.atlas.GAS_STATIONS;
 export const SIGNS = ACTIVE.atlas.SIGNS;
+// Optional world furniture. The valley and the dune sea do not ship these:
+// they get empty lists and every consumer already tests for length.
+export const POIS = ACTIVE.atlas.POIS || [];
+export const UPGRADES = ACTIVE.atlas.UPGRADES || [];
+export const BRIDGES = ACTIVE.atlas.BRIDGES || [];
 
 /**
  * The parts of a world that are code rather than data: its landform, its

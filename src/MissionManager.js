@@ -161,8 +161,16 @@ export class MissionManager {
       };
       this._bridgeSite = { pos: this.bridgeZone.pos.clone(), yaw: this.bridgeZone.yaw };
       this._buildDepot(this.millZone);
-      this._buildRelay(this.bridgeZone);
-      this._buildRelayMast(this.bridgeZone);
+      if (this.kit.structure === 'bridge') {
+        // A river crossing rather than a relay: broken abutments stand from the
+        // first load, and the deck is what the second load buys.
+        this._bridgeKind = 'plank';
+        this._buildPlankBridge(this.bridgeZone);
+        this._buildPlankSpan(this.bridgeZone);
+      } else {
+        this._buildRelay(this.bridgeZone);
+        this._buildRelayMast(this.bridgeZone);
+      }
     } else {
       /* ---- lumber mill, on the hardpack near spawn ---- */
       const millX = spawn.x + 8;
@@ -583,8 +591,178 @@ export class MissionManager {
     this.bridgeMesh = span;
   }
 
+  /* ---- a plank span over a real river: broken, then rebuilt ---- */
+
+  _spanSpec() {
+    return this.kit.span || { length: 12, width: 3.6, deckLift: 1.4 };
+  }
+
+  /** Absolute height of the finished deck, above both banks and the water. */
+  _bridgeDeckY(zone) {
+    const spec = this._spanSpec();
+    const water = this.terrain?.waterLevel ?? 1.1;
+    const yaw = zone.yaw || 0;
+    const farX = zone.pos.x + Math.sin(yaw) * (spec.length ?? 12);
+    const farZ = zone.pos.z + Math.cos(yaw) * (spec.length ?? 12);
+    const farBank = this.terrain?.getHeightAt ? this.terrain.getHeightAt(farX, farZ) : zone.pos.y;
+    // A span that met only the near bank would leave the far ramp climbing a
+    // step; the deck clears the higher of the two abutments.
+    const banks = Math.max(zone.pos.y, Number.isFinite(farBank) ? farBank : zone.pos.y);
+    return Math.max(banks + (spec.deckLift ?? 1.4), water + 2.4);
+  }
+
+  _buildPlankBridge(zone) {
+    const group = new THREE.Group();
+    group.position.copy(zone.pos);
+    group.rotation.y = zone.yaw;
+
+    const stone = new THREE.MeshStandardMaterial({ color: 0x77736a, roughness: 0.96 });
+    const plank = new THREE.MeshStandardMaterial({ color: 0x8b7355, roughness: 0.9 });
+    const warning = new THREE.MeshStandardMaterial({ color: 0xd9922b, roughness: 0.7 });
+    const spec = this._spanSpec();
+    const length = Math.max(8, spec.length ?? 12);
+    const width = spec.width ?? 4.8;
+
+    // One abutment at each end of the future span.
+    for (const z of [0, length]) {
+      const abut = new THREE.Mesh(new THREE.BoxGeometry(width + 2.8, 1.8, 3.4), stone);
+      abut.position.set(0, 0.1, z);
+      abut.castShadow = true;
+      abut.receiveShadow = true;
+      group.add(abut);
+    }
+
+    // The broken south lip: a few planks hanging over the water.
+    for (let i = 0; i < 4; i += 1) {
+      const broken = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, width * 0.4), plank);
+      broken.position.set((i - 1.5) * 0.95, 1.05 - i * 0.22, 1.4 + i * 0.5);
+      broken.rotation.z = (i - 1.5) * 0.09;
+      broken.castShadow = true;
+      group.add(broken);
+    }
+
+    // Barricade across the approach.
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.2, 6), plank);
+      post.position.set(side * 1.7, 1.2, -2.4);
+      group.add(post);
+    }
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.18, 0.1), warning);
+    bar.position.set(0, 1.72, -2.4);
+    group.add(bar);
+
+    this.scene.add(group);
+    zone.group = group;
+  }
+
+  _buildPlankSpan(zone) {
+    const spec = this._spanSpec();
+    const length = Math.max(8, spec.length ?? 12);
+    const width = spec.width ?? 4.8;
+    const deckY = this._bridgeDeckY(zone) - zone.pos.y;
+    this._plankSpan = { length, width };
+
+    const span = new THREE.Group();
+    span.position.copy(zone.pos);
+    span.rotation.y = zone.yaw;
+
+    const beamMat = new THREE.MeshStandardMaterial({ color: 0x6d5637, roughness: 0.92 });
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0xa89273, roughness: 0.95 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x6b5a44, roughness: 0.9 });
+
+    // Longitudinal beams under the planks.
+    for (const side of [-1, 1]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.32, length), beamMat);
+      beam.position.set(side * (width / 2 - 0.25), deckY - 0.24, length / 2);
+      beam.castShadow = true;
+      span.add(beam);
+    }
+
+    // Decking.
+    for (let z = 0.28; z < length; z += 0.55) {
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(width, 0.12, 0.5), deckMat);
+      plank.position.set(0, deckY, z);
+      plank.castShadow = true;
+      plank.receiveShadow = true;
+      span.add(plank);
+    }
+
+    // Railings down both sides.
+    for (const side of [-1, 1]) {
+      for (const y of [0.55, 1.0]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, length), railMat);
+        rail.position.set(side * (width / 2 - 0.08), deckY + y, length / 2);
+        span.add(rail);
+      }
+      for (let z = 0.6; z < length; z += 2.4) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.1, 6), railMat);
+        post.position.set(side * (width / 2 - 0.08), deckY + 0.55, z);
+        span.add(post);
+      }
+    }
+
+    // Approach ramps from each bank up to the deck.
+    const rampLength = 16;
+    for (const [centerZ, pitch] of [
+      [-rampLength / 2, -Math.atan2(deckY, rampLength)],
+      [length + rampLength / 2, Math.atan2(deckY, rampLength)],
+    ]) {
+      const ramp = new THREE.Mesh(new THREE.BoxGeometry(width, 0.18, rampLength), deckMat);
+      ramp.position.set(0, deckY / 2, centerZ);
+      ramp.rotation.x = pitch;
+      ramp.castShadow = true;
+      ramp.receiveShadow = true;
+      span.add(ramp);
+    }
+
+    span.visible = false;
+    this.scene.add(span);
+    this.bridgeMesh = span;
+  }
+
+  _addPlankBridgeCollider() {
+    if (this.bridgeBody || !this._plankSpan) return;
+    const zone = this.bridgeZone;
+    const { length, width } = this._plankSpan;
+    const deckY = this._bridgeDeckY(zone);
+    const yaw = zone.yaw || 0;
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+
+    const add = (localZ, y, pitch, halfLength) => {
+      const body = new CANNON.Body({
+        mass: 0,
+        material: this.groundMaterial,
+        shape: new CANNON.Box(new CANNON.Vec3(width / 2, 0.15, halfLength)),
+      });
+      body.position.set(zone.pos.x + sin * localZ, y, zone.pos.z + cos * localZ);
+      // Yaw the box onto the span first, then pitch it about its own local X:
+      // setFromEuler alone composes the other way round and rolls the ramps.
+      const qYaw = new CANNON.Quaternion();
+      qYaw.setFromEuler(0, yaw, 0);
+      const qPitch = new CANNON.Quaternion();
+      qPitch.setFromEuler(pitch, 0, 0);
+      qYaw.mult(qPitch, body.quaternion);
+      body.aabbNeedsUpdate = true;
+      body.updateAABB();
+      this.world.addBody(body);
+      if (!this.bridgeBody) this.bridgeBody = body;
+      else (this.bridgeRampBodies ||= []).push(body);
+    };
+
+    add(length / 2, deckY - 0.15, 0, length / 2);
+    const rampLength = 16;
+    const lift = deckY - zone.pos.y;
+    add(-rampLength / 2, deckY / 2 - 0.15, -Math.atan2(lift, rampLength), rampLength / 2);
+    add(length + rampLength / 2, deckY / 2 - 0.15, Math.atan2(lift, rampLength), rampLength / 2);
+  }
+
   _addBridgeCollider() {
     if (this.bridgeBody) return;
+    if (this._bridgeKind === 'plank') {
+      this._addPlankBridgeCollider();
+      return;
+    }
     const zone = this.bridgeZone;
     const body = new CANNON.Body({
       mass: 0,

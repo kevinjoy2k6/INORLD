@@ -395,6 +395,10 @@ export class TerrainSystem {
     this.corridorScale = this.worldDef.corridorScale ?? 1;
     this.corridorCore = this.worldDef.corridorCore ?? 0;
     this.maxCut = this.worldDef.maxCut;
+    // Settlement pads and wet ground are world data, resolved at build time.
+    // A world that ships neither pays one empty-array test per grid point.
+    this._clearings = [];
+    this._surfaceZones = this.worldDef.surfaceZones || [];
     this._landform = {
       noiseA: this.noiseA,
       noiseB: this.noiseB,
@@ -802,6 +806,17 @@ export class TerrainSystem {
     }
   }
 
+  /**
+   * The height a trail should cross water at. The valley and the dune sea use
+   * the stock-safe ford floor; a world with bridges raises the crossing to the
+   * deck so the graded approach meets the span instead of diving under it.
+   */
+  _fordFloor(x, z) {
+    const custom = this.worldDef.fordFloorAt;
+    const floor = custom ? custom(x, z) : undefined;
+    return typeof floor === 'number' && Number.isFinite(floor) ? floor : FORD_FLOOR;
+  }
+
   riverZ(x) {
     const custom = this.worldDef.riverZ;
     if (custom) return custom(x);
@@ -904,8 +919,9 @@ export class TerrainSystem {
       for (let k = 0; k < path.length; k += 1) {
         const [x, z] = path[k];
         if (Math.abs(z - this.riverZ(x)) > this.riverHalfWidthAt(x) * 0.7) continue;
-        this.trailHeights[p][k] = FORD_FLOOR;
-        this.trailPins[p][k] = FORD_FLOOR;
+        const floor = this._fordFloor(x, z);
+        this.trailHeights[p][k] = floor;
+        this.trailPins[p][k] = floor;
         this.fordPins[p][k] = true;
       }
     }
@@ -926,7 +942,12 @@ export class TerrainSystem {
     for (const group of groups.values()) {
       if (group.length < 2) continue;
       const ford = group.some(([p, k]) => this.fordPins[p][k]);
-      const target = ford ? FORD_FLOOR : group.reduce(
+      // A crossing group takes the highest requested floor: where two worlds'
+      // constraints meet, a bridge deck wins over a stock-safe ford.
+      const target = ford ? Math.max(...group.map(([p, k]) => {
+        const [x, z] = this.trailPoints[p][k];
+        return this._fordFloor(x, z);
+      })) : group.reduce(
         (sum, [p, k]) => sum + this.trailHeights[p][k], 0,
       ) / group.length;
       for (const [p, k] of group) {
@@ -937,12 +958,24 @@ export class TerrainSystem {
   }
 
   async _generateHeightGrid() {
+    // A settlement pad is flattened toward one height across its radius. The
+    // pad's own height is the raw land under its centre, before any grading,
+    // so a clearing never chases its own slope.
+    this._clearings = (this.worldDef.clearings || []).map((clearing) => ({
+      ...clearing,
+      y: clearing.height ?? Math.max(this._shapedHeight(clearing.x, clearing.z), FORD_FLOOR),
+    }));
+
     this.trailHeights = this.trailPoints.map((path) =>
-      path.map(([x, z]) => Math.max(this._shapedHeight(x, z), FORD_FLOOR)),
+      path.map(([x, z]) => Math.max(this._shapedHeight(x, z), this._fordFloor(x, z))),
     );
     this.trailPins = this.trailPoints.map((path) => path.map(() => null));
     this.fordPins = this.trailPoints.map((path) => path.map(() => false));
-    const fordLimits = (index) => this.fordPins[index].map((ford) => ford ? FORD_FLOOR : null);
+    const fordLimits = (index) => this.fordPins[index].map((ford, k) => {
+      if (!ford) return null;
+      const [x, z] = this.trailPoints[index][k];
+      return this._fordFloor(x, z);
+    });
     const limitAll = () => this.trailPoints.forEach((path, index) =>
       this._limitTrailGrade(path, this.trailHeights[index], fordLimits(index)));
 
@@ -1002,6 +1035,15 @@ export class TerrainSystem {
         const index = i * VERTS + j;
 
         let h = this._shapedHeight(x, z);
+
+        // Flatten settlement pads before the trail corridor is graded, so a
+        // road through town sits on the pad rather than cutting through it.
+        for (const clearing of this._clearings) {
+          const distance = Math.hypot(x - clearing.x, z - clearing.z);
+          if (distance >= clearing.r) continue;
+          const w = 1 - smoothstep(clearing.r * 0.62, clearing.r, distance);
+          h = lerp(h, clearing.y, w);
+        }
 
         // Flatten the corridor to the path's own grade. Roads cut wider than
         // trails so they read as graded carriageway rather than a footpath.
@@ -1205,12 +1247,24 @@ export class TerrainSystem {
         const region = regionAt(x, z);
         let key = 'hardpack';
 
+        // A world's wet fields and sand blows, applied off the trail so a
+        // graded line through a mud hole stays a graded line.
+        let zoneSurface = null;
+        for (const zone of this._surfaceZones) {
+          if (Math.hypot(x - zone.x, z - zone.z) < (zone.r || 30)) {
+            zoneSurface = zone.surface;
+            break;
+          }
+        }
+
         if (h < WATER_LEVEL - 0.02) {
           key = 'water';
         } else if (bogDistance < 82 && h < 4.4) {
           key = 'mud';
         } else if (trail.distance < trail.width * 0.95) {
           key = 'trail';
+        } else if (zoneSurface) {
+          key = zoneSurface;
         } else if (region.ground) {
           // A world can describe its own surfaces instead of naming a region.
           const ground = region.ground;
@@ -1962,6 +2016,7 @@ export class TerrainSystem {
 
       if (h < 3.2 || h > 40) continue;
       if (this.inProvingGround(x, z)) continue;
+      if (this._clearings.some((c) => Math.hypot(x - c.x, z - c.z) < c.r)) continue;
       if (slope > 0.42) continue;
       if (key === 'mud' || key === 'water') continue;
       if (key === 'sand') {
@@ -2031,6 +2086,7 @@ export class TerrainSystem {
       const h = this.heights[index];
       const key = BIOME_KEYS[this.biomeGrid[index]];
       if (this.inProvingGround(x, z)) continue;
+      if (this._clearings.some((c) => Math.hypot(x - c.x, z - c.z) < c.r)) continue;
       if (key === 'water' || this.waterGrid[index] > 0) continue;
       const road = this._trailFieldAt(x, z);
       if (road.distance < road.width + 3.5) continue;

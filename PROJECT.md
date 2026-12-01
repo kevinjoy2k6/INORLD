@@ -129,10 +129,11 @@ a contract.
 
 | file | lines | exports / responsibility |
 |---|---|---|
-| `main.js` | ~1755 | composition root: renderer, scene, physics world, boot order, input, frame loop, **frame-rate governor**, `window.__game` |
+| `main.js` | ~2200 | composition root: renderer, scene, physics world, boot order, input, frame loop, **frame-rate governor**, `window.__game` |
 | `WorldAtlas.js` | 322 | the valley: `ID`, `LABEL`, `SEED`, `WORLD_SCALE`, `WORLD`, `REGIONS`, `regionAt()`, `ROADS`, `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS` |
 | `DuneAtlas.js` | ~380 | the dune sea: same export shape plus `WORLD_DEF` — its landform, its absent river, its local trails, its scrub budget and its spawn |
-| `Atlas.js` | ~70 | the selector every consumer imports: `MAPS`, `MAP`, `SEED`, `mapIdFromSearch()`, and the active world's `REGIONS`/`ROADS`/`WATCHTOWERS`/`GAS_STATIONS`/`SIGNS`/`WORLD_DEF`/`regionAt()`/`roadLength()` |
+| `MichiganAtlas.js` | ~490 | Black River: same export shape plus `WORLD_DEF`, `POIS`, `UPGRADES`, `BRIDGES` (Mountain, Wooden and the dam), the plank haul and the power-pole winch line |
+| `Atlas.js` | ~75 | the selector every consumer imports: `MAPS`, `MAP`, `SEED`, `mapIdFromSearch()`, and the active world's `REGIONS`/`ROADS`/`WATCHTOWERS`/`GAS_STATIONS`/`SIGNS`/`POIS`/`UPGRADES`/`BRIDGES`/`WORLD_DEF`/`regionAt()`/`roadLength()` |
 | `TerrainSystem.js` | ~2597 | `mulberry32`, `makeNoise2D`, `fbm`, `BIOME`, `BIOMES`, `TerrainSystem` — heightfield, ground chunks, biome/prop scatter, LOD, collider streaming, foliage, water plane |
 | `ProvingGround.js` | 714 | `PROVING_GROUND`, `ZONES`, `zoneById`, `zoneAt`, `shapeProvingGround`, `resolveDatum`, `spawnPoint`, `auditProvingGround`, `createProvingProps`, `createProvingBench`, `createProvingHud` |
 | `OffroadVehicle.js` | ~1260 | `PHYS_GROUPS`, `SURFACES`, `OffroadVehicle`; also re-exports `VEHICLE_TUNE`, `VEHICLE_ACCESSORIES`, `VEHICLE_GEARS` |
@@ -147,9 +148,10 @@ a contract.
 | `WaterSystem.js` | 239 | `WaterSystem`: mirror water, depth ramp, foam, throttled reflection |
 | `Landmarks.js` | 417 | `Landmarks`: poles, centre lines, signs, gas stations, DOM notices |
 | `LandmarkModels.js` | 505 | `createStoneMaterials`, `assemble`, `castleTower`, `castleGate`, `ruinedWall`, `ruinStump`, `cairnGeometries`, `waymarker` — modular low-poly stonework |
-| `PointsOfInterest.js` | 400 | `PointsOfInterest`: keeps on the watchtower sites, river gatehouse, ruin fields, trail cairns and signposts |
-| `MesaField.js` | ~610 | `MesaField`: terraced buttes/massifs, palm oases on the river, instanced desert scrub — the red-rock country's relief without touching the heightfield |
-| `MissionManager.js` | 611 | `MissionManager`: watchtower scouting, timber hauling, bridge reconstruction |
+| `PointsOfInterest.js` | ~420 | `PointsOfInterest`: keeps on the watchtower sites (timber lookouts on a timber world), river gatehouse, ruin fields, trail cairns and signposts |
+| `MesaField.js` | ~610 | `MesaField`: terraced buttes/massifs, palm oases on the river, instanced desert scrub — the red-rock country's relief without touching the heightfield; not built for Black River |
+| `MichiganField.js` | ~560 | `MichiganField`: town, farm, mill, works, dam, the three permanent bridge decks, upgrade crates, the Old Bridge garage service and distance culling |
+| `MissionManager.js` | ~1100 | `MissionManager`: watchtower scouting, the per-world haul, timber or plank bridge reconstruction, the plank span's deck and approach colliders |
 | `WinchSystem.js` | 541 | `WinchSystem`: static anchors, truck-to-truck rescue, fuel transfer |
 | `NetworkManager.js` | 1180 | `STUN_SERVERS`, `MAX_PEERS`, `makeRoomCode`, `normaliseRoomCode`, `roomCodeToPeerId`, `isPeerIdValidForRoom`, `vehicleSnapshot`, `NetworkManager` |
 | `UIManager.js` | 905 | `UIManager`: lobby DOM, legacy HUD wiring, touch controls |
@@ -232,7 +234,10 @@ All of this is top-level in `src/main.js`; the module uses top-level `await`.
     (`window.__poi`), which dresses the mission zones in architecture, then
     **`new MesaField({ scene, terrain, world, keepOut })`** (`window.__mesa`), which
     adds the buttes, palms and scrub across the whole map; `keepOut` carries the mill
-    and bridge positions so rock does not land on them.
+    and bridge positions so rock does not land on them. For `?map=michigan` the
+    mesa field is skipped and **`new MichiganField({ scene, terrain, world, groundMaterial, vehicle, onToast })`**
+    (`window.__michigan`) builds the settlements, bridge decks, upgrade crates and
+    garage instead.
 17. **CameraController**, input collections (`keys`, `held`), **UIManager**
     (`ui.setNetworkCallbacks()`), `toast()`.
 18. **AtmosphereAndPostFX** (`atmosphere.setQuality(...)`, `fogScale = 0.34`),
@@ -295,6 +300,8 @@ audio.setCameraMode / setWeather / audio.update
 tickAudioLab(dt)
 terrain.updateFoliage(dt, foliageTrucks)   // our truck + remote trucks push grass
 terrain.updateLOD(camera)                  // props + ground chunk LOD
+if (mesaField) mesaField.update(camera)    // valley / dune rock tiles
+if (michiganField) michiganField.update(camera, dt, vehicle)  // site culling, crates, garage
 terrain.updateColliders(truckX, truckZ)    // scenery collider streaming
 host: send time-sync every 6 s
 ui.update(dt)
@@ -666,9 +673,9 @@ surface classifier and Landmarks). Roads are polylines (`id`, `name`, `kind`,
 flattens a corridor along them and Landmarks lines them with poles/signs.
 `WATCHTOWERS`, `GAS_STATIONS`, `SIGNS` are placed on the network.
 
-### 9.1b Worlds (`Atlas.js`, `DuneAtlas.js`)
+### 9.1b Worlds (`Atlas.js`, `DuneAtlas.js`, `MichiganAtlas.js`)
 
-Two countries share one 2 km heightfield. `Atlas.js` picks one **before the
+Three countries share one 2 km heightfield. `Atlas.js` picks one **before the
 terrain is generated** and re-exports that world's data under the names every
 system already imported from `WorldAtlas.js`, so `TrailAtlas`, `MissionManager`,
 `Landmarks`, `MesaField`, `PointsOfInterest`, `StyleDNA`, `StyleOverhaul` and
@@ -678,8 +685,9 @@ system already imported from `WorldAtlas.js`, so `TrailAtlas`, `MissionManager`,
 |---|---|---|---|---|
 | `valley` | Highland Valley | meadow / canyon / alpine / coast | 9 | `20261113` |
 | `dunes` | Dune Sea | erg / saltpan / escarpment / oasis | 7 | `704214` |
+| `michigan` | Black River, Michigan | smithville / farmland / lumber / northwoods / industry / dam | 10 | `219845` |
 
-Selection is `?map=dunes`; anything else (including no parameter) is the valley,
+Selection is `?map=dunes` or `?map=michigan`; anything else (including no parameter) is the valley,
 so an old link or a co-op invitation lands where it always did. The lobby's
 **EXPEDITION MAP** buttons reload with the parameter — the world is built at
 module load, and rebuilding 2 km of heightfield in place would be worse than a
@@ -704,7 +712,11 @@ optional **`WORLD_DEF`** for the parts that are code:
 | `mesaFreeRegions` | region ids where `MesaField` may not stand a butte (or its oversized box collider); the dune sea excludes `erg` so an open-dune face is never blocked by scenery |
 | `riverGate` | `false` skips the ruined gatehouse `PointsOfInterest` places at the haul's delivery zone (the dune sea's relay is on a dry rim road) |
 | `anchors` | authored winch posts `[{ x, z, yaw? }]` in world metres, added to `terrain.winchAnchors` in the same non-colliding form as a route marker |
-| `missions.haul` | replaces the valley's mill-and-bridge haul: `{ id, label, pickupLabel, pickupName, pickupRadius, dropLabel, dropName, dropRadius, sites: { pickup, drop }, loadToast, convoyToast, deliverToast, completeToast }` |
+| `missions.haul` | replaces the valley's mill-and-bridge haul: `{ id, label, pickupLabel, pickupName, pickupRadius, dropLabel, dropName, dropRadius, sites: { pickup, drop }, loadToast, convoyToast, deliverToast, completeToast }`; optional `structure: 'bridge'` plus `span: { length, width, deckLift }` builds a real plank span over water instead of the dune relay mast |
+| `clearings` | settlement pads `[{ x, z, r, height? }]` flattened toward one height before the trail corridor is graded; trees and boulders are kept out of them |
+| `surfaceZones` | patches `[{ x, z, r, surface }]` (wet fields, a known mud hole, a sand blow) applied in the classifier off the graded trail |
+| `fordFloorAt(x, z)` | per-point crossing height; a bridge deck returned here pins the graded approach to the deck instead of the stock `FORD_FLOOR`. Undefined falls through to the valley's 0.85 m ford |
+| `towerStyle` / `ruins` | `towerStyle: 'timber'` keeps the mission's wooden lookout instead of wrapping it in a castle keep; `ruins: false` skips the valley's ruin fields |
 
 Region palettes also carry optional `snowLine` and `sage`, which replaced the
 `region.id === 'alpine'` / `'meadow'` checks in the ground paint; a region with a
@@ -757,6 +769,39 @@ the winch line covers the crossing rather than that exact spot.
 **Fuel.** A fourth station, Redwater Fuel (`-560, -640`), sits on the lake shore:
 the loop is 1.5 km from the nearest pump, so a lap and the spur home used to be a
 walk.
+
+**Black River, Michigan.** An original, approximate low-poly reconstruction of
+SnowRunner's first region: Smithville and its garage south of the river, muddy
+farmland in the south-west, lumber hills north-west, the northwoods above the
+river and the factory/dam bench in the east. The river is the spine of the map:
+2048 m wide like the others, one meander (`riverZ`), 26–33 m of water and 0.95 m
+deep away from the crossings. `POIS`, `UPGRADES` and `BRIDGES` are exported by
+the atlas and read by `MichiganField` and `TrailAtlas`; the valley and dune sea
+receive empty lists, so no consumer changed for them.
+
+* **Three permanent crossings.** Mountain Bridge (`-300`), Wooden Bridge (`60`)
+  and the Smithville Dam (`620`) are authored in world metres with a deck height
+  and a length. `WORLD_DEF.fordFloorAt` returns that deck for any approach inside
+  the crossing, and `TerrainSystem` pins the graded trail to it instead of the
+  0.85 m ford. The terrain then keeps the corridor above the carve, so the bridge
+  deck lies flush on the roadway and no special collider is needed. The decks
+  themselves follow the finished ground and carry piers and rails.
+* **The Old Bridge is the haul.** No trail crosses there: the farm road ends at
+the south abutment (`-620, -56`) and the span is 96 m of river. Two plank loads
+from the Lumber Mill build it — see §16 — and it is the only crossing with a
+physical deck collider.
+* **The town is a service point.** `MichiganField` merges each settlement into a
+  few meshes and culls the whole site past 520 m. The garage repairs a parked
+truck on a 25 s cooldown; refuelling is its gas station. Upgrade crates persist
+  in `INORLD_UPGRADES_michigan`, and the two that carry an accessory
+  (`snorkel`, `roofRack`) fit it through the existing `vehicle.setAccessory()`.
+  No engine or suspension numbers are touched.
+* **Measured after the build.** Spawn `(-60.0, 6.61, -218.0)` on the town
+  straight; every trail leg ≤ 8.1 % (worst: dam approach); the three bridge
+  centres are dry at deck (`5.60 / 5.80 / 8.60`), so a crossing is a drive, not
+  a ford; the river outside the crossings is 0.95 m deep; the farm surface reads
+  `mud`, town `hardpack`. The Old Bridge deck computes to `6.23` from
+  `max(south 4.39, north 5.73) + 0.5`, an 11.5 % ramp over 16 m.
 
 Sand is **per world**. `BIOMES.sand` keeps the valley's original 0.46 grip / 380
 viscosity / 0.075 roll resistance — the surface the valley's river banks and
@@ -923,7 +968,8 @@ place you can see from a ridge rather than a circle in the HUD.
 | Gatehouse + curtain walls | 13–30 m back from `bridgeZone.pos` on dry ground | 1 + 2 |
 | Cairns | both shoulders of every `road.kind === 'trail'`, every 62 m | 132 |
 | Named signposts | trailhead of each trail; label from a shared canvas atlas | 5 |
-| Ruin fields | `RUIN_SITES`: knobbled wall, stub tower, fallen blocks | 3 |
+| Ruin fields | `RUIN_SITES`: knobbled wall, stub tower, fallen blocks | 3 (0 with `WORLD_DEF.ruins: false`) |
+| Timber lookouts | `WORLD_DEF.towerStyle: 'timber'` leaves the mission's wooden tower standing and only lights its beacon | 4 on Black River |
 
 Rules that keep it cheap and safe:
 
@@ -947,7 +993,9 @@ Rules that keep it cheap and safe:
 `TerrainSystem` owns the drivable ground, and its vertical scale is fixed by
 physics: 4.9 m cells, graded corridors, a carved river and trails that must stay
 under `TRAIL_MAX_GRADE`. A 90 m butte is therefore **scenery**, not heightfield.
-`MesaField` supplies the relief the heightfield cannot afford.
+`MesaField` supplies the relief the heightfield cannot afford. Black River is
+not built with one at all (`main.js` selects its own field by map id), because
+its horizon is forest, roof and river bank rather than red rock.
 
 Mesas, palms and scrub are placed across the **whole 2 km map**. Their current
 strata are cool weathered granite, matching the canyon shelves rather than forcing
@@ -1360,7 +1408,7 @@ landscape.
 ## 16. Missions and winch
 
 `MissionManager`:
-- **Scout:** the world's `WATCHTOWERS` (6 valley, 4 dune sea) on high ground,
+- **Scout:** the world's `WATCHTOWERS` (6 valley, 4 dune sea, 4 Black River) on high ground,
   discovery `radius 13 m`; finding one clears its beacon and pushes fog back for
   everyone, and the toast counts against the real total.
 - **Haul:** one pickup and one delivery, `BUNDLES_NEEDED = 2`, `BUNDLE_MIN = 1` →
@@ -1372,7 +1420,16 @@ landscape.
   (`WORLD_DEF.missions.haul`):** the Pan Fuel Dump loads drums and the Black Rim
   Relay takes them; the second load lights the mast. Both worlds keep the field
   names `millZone` (pickup) and `bridgeZone` (delivery) because keep-outs, points
-  of interest and the HUD already read them.
+  of interest and the HUD already read them. **Black River
+  (`structure: 'bridge'`):** the Lumber Mill loads two plank loads for the Old
+  Bridge. This kit builds a real crossing instead of a relay: `_buildPlankBridge`
+  leaves broken abutments and a barricade, `_buildPlankSpan` hides a 96 m deck
+  (planks, beams, rails, ramps) until delivery, and `_addPlankBridgeCollider`
+  adds the deck plus two pitched 16 m approach boxes. The deck is set from the
+  higher abutment (`max(south 4.39, north 5.73) + 0.5` → `6.23`). Driven in a
+  Node harness: two `deliverTimber()` calls → `DELIVERED 1/2 — ONE MORE PLANK
+  LOAD`, then `OLD BRIDGE REBUILT — CROSSING OPEN`, span visible and three
+  static bodies (deck + two ramps).
 - The HUD reads `getProgress()` (towers, haul label and totals) instead of
   assuming two timber bundles, so the dune sea shows `FUEL 0/2`.
 - State crosses the wire via `getState()/setState()` and `mission-event`.
@@ -1637,6 +1694,7 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | dune sea restart | **the tyre-pressure lesson, measured**: eight erg faces (23–24 % sustained, 4–10 m to the crest) driven from a standstill. Stock 4H/22 psi crests 1 of 8; 4L at 22 or 18 psi also 1 of 8; 14 psi 6 of 8, 10 psi 6 of 8 in both ranges and in 4L manual 2nd, 8 psi 6 of 8. The range is not the lever — `psiGripFactor` 0.55 → 0.82 is — and 4L manual 1st is worse (4 400 rpm limiter). The two failures at every pressure are a 39 % pitch and a mesa box collider crossing one face at 15.8 m, not sand |
 | corridor hook | **the corridor grader lost its sentinel**: the flat platform was switched on by `corridorScale > 1` (a world asking for `0.9` silently got none) and rebuilt `width × scale + pad` inline; it is now an explicit `corridorCore` fraction of the corridor, and the `maxCut` raise is three lines instead of nine. Both worlds rebuild bit-identically — valley heights/biome/water checksums and dune heights unchanged — and `maxCut` was re-checked by dropping it: only two Erg Highway crests change (3.9 m → 2.4 m of cut), so it stays |
 | dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |
+| black river | **a third, playable world**: `MichiganAtlas.js` adds Black River — 6 regions, 8 roads/trails, 4 timber lookouts, 4 fuel stops, 8 signs, 11 named POIs, 6 upgrade crates and 3 permanent crossings — selected by `?map=michigan` from a new lobby button. `TerrainSystem` gained `clearings`, `surfaceZones` and `fordFloorAt`: settlement pads are flattened before grading, wet fields/known mud holes are classified off-trail, and a bridge deck pins the approach to the deck instead of the 0.85 m ford. `MichiganField` merges Smithville, the farm, mill, works and dam into per-site meshes (culled past 520 m), builds the three decks, persists upgrade crates in `INORLD_UPGRADES_michigan` and repairs a parked truck at the garage; `PointsOfInterest` keeps timber lookouts and skips ruins (`towerStyle: 'timber'`, `ruins: false`), `MesaField` is not built, and `TrailAtlas` marks POIs as diamonds and upgrades as cool dots. The Old Bridge is a 96 m plank span: two loads from the mill build it, with deck and ramp colliders. Verified in a Node harness: spawn `(-60.0, 6.61, -218.0)`, worst trail leg 8.1 %, bridge centres dry at `5.60 / 5.80 / 8.60`, river 0.95 m deep away from them, farm `mud`, old-bridge deck `6.23`; mission harness rebuilt the span on load 2 with 3 bodies. Not visually inspected and not driven in a browser |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,
 catenary wires removed, poles on one side only, shadow pass throttled, water mirror
@@ -1673,6 +1731,11 @@ for f in src/*.js src/audio/*.js; do node --check "$f" || echo "FAIL $f"; done
    `TIMBER` still shows the delivery and a finished bridge is still driveable
    (`__game.missionManager.getState()`). Join a room as a guest and confirm
    `INORLD_EXPEDITION` is left untouched.
+8. `?map=michigan`: the lobby's BLACK RIVER button reloads into it; `__map.id`
+   must be `michigan`. Check `__michigan.sites.length` (buildings + 3 decks), that
+   the mill/farm/works/dam stand clear of their roads, and that the three
+   permanent crossings are dry under the deck. Deliver two plank loads and drive
+   the Old Bridge both ways; collect a crate and reload — it stays collected.
 
 **Performance**
 

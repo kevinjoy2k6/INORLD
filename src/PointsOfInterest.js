@@ -135,7 +135,14 @@ export class PointsOfInterest {
 
   _buildWatchtowers() {
     const towers = this.missionManager?.watchtowers || [];
+    // A timber world keeps the lookout it built: wrapping Michigan's fire
+    // towers in a stone keep would be the valley wearing a forest.
+    const timber = WORLD_DEF.towerStyle === 'timber';
     towers.forEach((tw, index) => {
+      if (timber) {
+        this.stats.towers += 1;
+        return;
+      }
       const region = regionAt(tw.pos.x, tw.pos.z);
       const materials = {
         ...this.materials,
@@ -353,6 +360,8 @@ export class PointsOfInterest {
   /* ---------------- ruins ---------------- */
 
   _buildRuins() {
+    // A settled, working landscape has no castle ruin fields.
+    if (WORLD_DEF.ruins === false) return;
     for (const site of RUIN_SITES) {
       let x = site.x;
       let z = site.z;
