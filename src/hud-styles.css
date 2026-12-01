@@ -819,6 +819,63 @@ body.xh-photo #xh-touch {
   display: none;
 }
 
+/* Controls-only mode: every panel and extra control goes; the steering
+   wheel/arrows, brake and throttle stay exactly where the thumbs are. */
+body.xh-hud-off #xh-hud {
+  display: none;
+}
+
+body.xh-hud-off #xh-touch .xh-quick-drawer,
+body.xh-hud-off #xh-touch .xh-mobile-gate,
+body.xh-hud-off #xh-touch .xh-steer-toggle,
+body.xh-hud-off #xh-touch .xh-wheel-deg {
+  display: none;
+}
+
+.xh-hud-toggle {
+  position: absolute;
+  left: 50%;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--xh-line);
+  background: var(--xh-slate);
+  color: var(--xh-cream-dim);
+  font-family: var(--xh-font);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  backdrop-filter: var(--xh-blur);
+  -webkit-backdrop-filter: var(--xh-blur);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.xh-hud-toggle:active {
+  border-color: var(--xh-amber);
+  color: var(--xh-cream);
+}
+
+.xh-hud-toggle-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+body.xh-hud-off .xh-hud-toggle {
+  border-color: var(--xh-amber);
+  color: var(--xh-amber);
+  background: rgba(22, 26, 29, 0.9);
+}
+
 #xh-touch > * {
   pointer-events: auto;
 }
@@ -1485,6 +1542,115 @@ body.xh-steer-arrows .xh-wheel {
 
 @media (max-height: 520px) {
   #xh-psi { display: none; }
+}
+
+/* Portrait phones: the bottom centre belongs to the pedals, so the toggle
+   sits just above the steering wheel on the left instead. */
+@media (max-width: 720px) and (orientation: portrait) {
+  .xh-hud-toggle {
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    bottom: calc(190px + env(safe-area-inset-bottom, 0px));
+    transform: none;
+  }
+}
+
+/* Short landscape: the phone is wide enough for the desktop breakpoints, but
+   there is no room for a second set of instruments. Drop the duplicate
+   drivetrain/PSI/gate panels, the atlas canvas and the FPS readout; keep the
+   cockpit, the mission pill and the top actions. */
+@media (orientation: landscape) and (max-height: 560px) {
+  #xh-pill {
+    width: 152px;
+    max-height: calc(100vh - 54px);
+    padding: 6px 8px;
+  }
+
+  #xh-pill .xh-map,
+  #xh-pill .xh-progress {
+    display: none;
+  }
+
+  .xh-pill-title { font-size: 9px; }
+  .xh-mission-row { font-size: 9px; }
+
+  #xh-topbar {
+    gap: 4px;
+    max-width: 52vw;
+  }
+
+  #xh-topbar .xh-fps { display: none; }
+
+  #xh-topbar .xh-btn,
+  .xh-preset-pill {
+    font-size: 9px;
+    padding: 4px 6px;
+  }
+
+  /* The cockpit already carries range, diff, winch, camera, PSI and gears. */
+  #xh-psi,
+  #xh-drivetrain,
+  #xh-gate {
+    display: none;
+  }
+
+  .xh-touch-left {
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 2px;
+  }
+
+  .xh-wheel {
+    width: calc(104px * var(--xh-touch-scale));
+    height: calc(104px * var(--xh-touch-scale));
+  }
+
+  .xh-arrow {
+    width: calc(50px * var(--xh-touch-scale));
+    height: calc(50px * var(--xh-touch-scale));
+  }
+
+  .xh-wheel-deg { display: none; }
+
+  .xh-steer-toggle {
+    font-size: 8px;
+    padding: 3px 6px;
+  }
+
+  .xh-touch-right { gap: 4px; }
+
+  .xh-pedal {
+    width: calc(62px * var(--xh-touch-scale));
+    height: calc(120px * var(--xh-touch-scale));
+  }
+
+  .xh-pedal.brake {
+    height: calc(92px * var(--xh-touch-scale));
+  }
+
+  .xh-quick-drawer {
+    gap: 4px;
+    max-width: 50vw;
+  }
+
+  .xh-quick-drawer .xh-btn,
+  .xh-quick-drawer .xh-psi-chip {
+    font-size: 8.5px;
+    padding: 4px 6px;
+  }
+
+  .xh-mobile-gate {
+    width: calc(126px * var(--xh-touch-scale));
+    padding: 4px;
+  }
+
+  .xh-gate-key {
+    min-height: 34px;
+    font-size: 12px;
+  }
+
+  .xh-hud-toggle {
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    padding: 7px 12px;
+  }
 }
 
 /* Compact list of the phone cockpit instruments. */

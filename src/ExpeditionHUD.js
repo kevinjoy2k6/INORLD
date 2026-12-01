@@ -299,6 +299,11 @@ export class ExpeditionHUD {
         </div>
         <div class="xh-panel xh-mobile-gate" data-xh-mobile-gate></div>
       </div>
+      <button class="xh-hud-toggle" type="button" data-xh-hud-toggle
+              aria-pressed="false" aria-label="Hide HUD panels and keep the driving controls">
+        <span class="xh-hud-toggle-icon" aria-hidden="true">◐</span>
+        <span data-xh-hud-toggle-label>HUD</span>
+      </button>
     `;
     document.body.appendChild(touch);
     this.touch = touch;
@@ -545,6 +550,22 @@ export class ExpeditionHUD {
     this._bindArrows();
     this._bindPedals();
     this._bindTouchQuick();
+
+    // Controls-only mode: every panel goes, the wheel/arrows and pedals stay.
+    // The button lives in the cockpit, so it is still there to bring the HUD
+    // back without hiding the thing the player is driving with.
+    const hudToggle = this.touch.querySelector('[data-xh-hud-toggle]');
+    const hudToggleLabel = hudToggle.querySelector('[data-xh-hud-toggle-label]');
+    hudToggle.addEventListener('click', () => {
+      const off = document.body.classList.toggle('xh-hud-off');
+      hudToggle.setAttribute('aria-pressed', String(off));
+      hudToggle.setAttribute(
+        'aria-label',
+        off ? 'Show HUD panels' : 'Hide HUD panels and keep the driving controls',
+      );
+      hudToggleLabel.textContent = off ? 'SHOW' : 'HUD';
+      this.toast(off ? 'HUD HIDDEN — CONTROLS ONLY' : 'HUD SHOWN');
+    });
 
     this.touch.querySelector('[data-xh-steer-toggle]').addEventListener('click', () => {
       const next = this.optimizer.settings.steeringStyle === 'arrows' ? 'wheel' : 'arrows';

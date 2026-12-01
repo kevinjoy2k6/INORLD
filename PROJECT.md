@@ -1287,8 +1287,8 @@ frame.
 ### 14.1 Shell (`index.html`)
 
 `#app` (canvas), `#boot` (loading, `.done` on first frame), `#fatal`
-(`#fatal-message`, `#fatal-detail`, `.show`), `#lobby` (paint grid `#paint-grid`,
-accessories `#acc-grid`, play buttons `[data-lobby="solo|host|join|join-go"]`,
+(`#fatal-message`, `#fatal-detail`, `.show`), `#lobby` (paint grid `#paint-grid`, accessories `#acc-grid`, play buttons `[data-lobby="solo|host|join|join-go"]`,
+  map-grid `#map-grid` with `.map-card` selectors `[data-map="valley|dunes|michigan"]`,
 `#join-row`, `#join-code-input`, `#copy-room-code`), `#toast`, `#hud`, touch
 cockpit `#touch-ui`, settings modal, expedition panels `#panel-gearbox`,
 `#panel-psi`, `#panel-squad`, `#gear-grid`, `#psi-slider`, `#squad-list`,
@@ -1297,8 +1297,9 @@ cockpit `#touch-ui`, settings modal, expedition panels `#panel-gearbox`,
 `#btn-awd|diff|winch|hitch|refuel|help|camera|tier|touch`, plus the legacy
 readouts `#hud-speed|gear|rpm|rpm-bar|fuel|fuel-bar|fuel-rate|psi|sink|surface|
 quality |fps |physics|camera|trailer`, the objective bearing row
-`[data-xh-bearing-row]` / `[data-xh-bearing]` / `[data-xh-heading]`, and the local
-chart `[data-xh-map-wrap]` / `canvas[data-xh-map]`.
+`[data-xh-bearing-row]` / `[data-xh-bearing]` / `[data-xh-heading]`, the local
+chart `[data-xh-map-wrap]` / `canvas[data-xh-map]`, and the cockpit's
+controls-only toggle `[data-xh-hud-toggle]` / `[data-xh-hud-toggle-label]`.
 
 ### 14.2 Who owns what
 
@@ -1307,8 +1308,8 @@ chart `[data-xh-map-wrap]` / `canvas[data-xh-map]`.
 - `ExpeditionHUD` — gear gate, CTIS cluster, drivetrain rockers, expedition pill
   (room, squad distances, watchtower/timber counters and the **NEXT** row: the
   objective label + live distance from `MissionManager.nextObjective()`, plus the
-  **local chart**), mobile cockpit. Never owns simulation state; calls the same
-  APIs as the keyboard.
+  **local chart**), mobile cockpit and its controls-only toggle. Never owns
+  simulation state; calls the same APIs as the keyboard.
 - `TrailAtlas` — the rounded-rectangle heading-up atlas inside the pill (§14.4).
   Owns only its canvas and cached map geometry.
 - `GraphicsSettingsUI` — three tabs (Graphics & Performance / Controls & Mobile UI
@@ -1325,6 +1326,27 @@ HUD/telemetry DOM: **12.5 Hz** (`hudRefresh >= 0.08`). FPS text and smoothing:
 redraws on the same HUD tick, so it costs at most 12.5 redraws a second.
 `ExpeditionHUD.update()` deliberately has no second throttle.
 
+### 14.3b Mobile cockpit, landscape and controls-only mode
+
+The cockpit is shown when `optimizer.settings.inputMode` is `touch`, or `auto` on
+a coarse pointer or a window ≤ 720 px (`applySettings` toggles `body.xh-mobile`).
+It carries its own steering wheel (or arrow pads), progressive gas/brake pedals,
+a flat 8-key gear pad, and a quick drawer for range, diff, PSI, winch and camera.
+
+- **Short landscape** (`orientation: landscape and max-height: 560px`) drops the
+duplicate instruments: `#xh-psi`, `#xh-drivetrain` and the desktop `#xh-gate` are
+  hidden, the pill loses its atlas canvas and progress bar, the topbar loses the
+  FPS readout, and the pedals/wheel shrink to 120/104 px so the road stays visible.
+  Measured at **844 × 390**: wheel 104×104 at (8, 256), pedals 132×120 at
+  (704, 212), quick drawer one 20 px row at y 188, no overlaps.
+- **Controls-only toggle.** `[data-xh-hud-toggle]` sits bottom-centre in landscape
+  and above the wheel on portrait phones. Tapping it adds `body.xh-hud-off`, which
+  sets `#xh-hud { display: none }` and hides the quick drawer, gear pad, steering
+  style switch and degree readout — leaving only the wheel/arrows, gas and brake.
+  The button stays visible and becomes `SHOW` (`aria-pressed="true"`), so the HUD
+  can be brought back without leaving the drive. Measured at 844 × 390 and
+  390 × 844: no overlap with wheel, pedals, gear pad, quick drawer, pill or topbar.
+
 ### 14.4 Trail Atlas (`TrailAtlas`)
 
 A rounded rectangle and **heading-up**: the truck sits at the centre pointing up,
@@ -1340,15 +1362,23 @@ landscape.
 - **Built from final grids.** `_build()` reads `heights`, `waterGrid`, `biomeGrid`
   and `slopeGrid` after terrain generation. Every fourth vertex produces two
   triangles per cell: **21 632 cached triangular facets** in world metres. Region
-  colour, biome, water depth, elevation and slope choose a small flat palette.
-  Every facet is also lambert-shaded against a fixed north-west key light
-  (`LIGHT`, about 50° above the horizon) using its own three corner heights, so
-  ridges catch light and their far sides fall away. The five tone stops per ground
-  colour span `0.66`–`1.40` brightness: at the original `0.84`–`1.16` spacing one
-  tone step moved the colour by under a tenth and the map read flat. There is no
-  per-triangle jitter; it turned into visible corduroy once the palette widened.
-  No marching squares, elevation contours, raster minimap or per-frame grid sampling.
-- **Cached paths.** Triangles are bucketed by flat colour into `Path2D` objects;
+
+### 14.5 Map-card lobby menu
+
+The lobby's EXPEDITION MAP section uses a responsive 3-column card grid
+(`.map-grid`) that collapses to 1 column below 520 px. Each `.map-card` shows
+an uppercase title and a short descriptive subtitle (terrain character). The
+currently selected map gets a gold-border highlight and `aria-pressed="true"`;
+tapping a card sets `?map=<key>` and reloads the expedition.
+
+| Element | Selector | Description |
+|---|---|---|
+| Map grid container | `#lobby .map-grid` | 3-column grid, 1-column under 520 px |
+| Map card | `.map-card` | Uppercase title + subtitle; hover lift, selected glow |
+| Selected state | `.map-card.primary, .map-card[aria-pressed="true"]` | Gold border + box-shadow |
+| Subtitle text | `.map-card-desc` | 1-2 line terrain description |
+
+**Cached paths.** Triangles are bucketed by flat colour into `Path2D` objects;
   the default seed currently produces 26 colour paths, the extra bucket coming
   from the shaded tone split. Roads and trails come from
   the final `terrain.trailPoints` / `pathNames`, including the generated River Run,
@@ -1694,7 +1724,17 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | sand prompts | **sand says what it wants**: 1.6 s of throttle-on-sand wheelspin (maximum slip above 0.45, under 12 km/h) prompts `PRESS X TO AIR DOWN` above 16 psi and `EASE OFF AND KEEP MOMENTUM` below it, on a 15 s cooldown, naming the key that exists. Sand also stopped staining the truck: it accumulates a pale dust film (`TactileVFX.dust`, washed off by water) instead of routing through the brown mud coat |
 | dune sea restart | **the tyre-pressure lesson, measured**: eight erg faces (23–24 % sustained, 4–10 m to the crest) driven from a standstill. Stock 4H/22 psi crests 1 of 8; 4L at 22 or 18 psi also 1 of 8; 14 psi 6 of 8, 10 psi 6 of 8 in both ranges and in 4L manual 2nd, 8 psi 6 of 8. The range is not the lever — `psiGripFactor` 0.55 → 0.82 is — and 4L manual 1st is worse (4 400 rpm limiter). The two failures at every pressure are a 39 % pitch and a mesa box collider crossing one face at 15.8 m, not sand |
 | corridor hook | **the corridor grader lost its sentinel**: the flat platform was switched on by `corridorScale > 1` (a world asking for `0.9` silently got none) and rebuilt `width × scale + pad` inline; it is now an explicit `corridorCore` fraction of the corridor, and the `maxCut` raise is three lines instead of nine. Both worlds rebuild bit-identically — valley heights/biome/water checksums and dune heights unchanged — and `maxCut` was re-checked by dropping it: only two Erg Highway crests change (3.9 m → 2.4 m of cut), so it stays |
-| dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region |
+| dune sea | **a second, selectable world**: `Atlas.js` chooses between the valley and a new `DuneAtlas.js` before the heightfield is generated and re-exports the chosen world under the names every consumer already imported; `?map=dunes` selects it, the lobby's EXPEDITION MAP buttons reload with the parameter, and the lobby itself became scrollable (`place-content: safe center` + `overflow-y: auto`) so the taller card could not clip the start buttons out of reach on a short window. The dune world adds a warped transverse dune field (6–19 m crests, 155 m spacing), a hardpack salt pan, a 12→46 m stepped basalt rim, a 5 m-deep lake with a dry loop road, five roads, two unmarked trails, four towers, three fuel stops and five signs; its `WORLD_DEF` supplies the landform, a far-away river (so no ford or bank-trail code runs), a 900-tree scrub budget and its spawn. `TerrainSystem` gained the world hooks (baseHeight, river, localTrails, unmarked, bankTrail, trees/sandTrees, spawn) plus a data-driven surface descriptor and `snowLine`/`sage` palette flags — the valley's own path is the default branch, and its scatter drew the same 9 000 trees, 900 boulders, 26 000 pebbles and 112 700 foliage instances as before. `TrailAtlas` gained the four dune grounds in its palette, with a sand fallback for an unknown region. The lobby's map selector was also improved: a 3-column card grid (`.map-grid`) with titles, subtitles and gold-border selection, collapsing to 1 column on phones. |
+
+| mobile landscape | **a quieter phone cockpit**: short landscape hides the duplicated PSI/drivetrain/gate panels, the atlas canvas, the progress bar and the FPS readout, shrinks the wheel to 104 px and pedals to 120 px, and keeps one compact top row; a new `[data-xh-hud-toggle]` button toggles `body.xh-hud-off`, which hides every panel and extra control and leaves only the wheel/arrows, gas and brake, staying visible as `SHOW` to bring the HUD back. The button is bottom-centre in landscape and above the wheel in portrait; emulated 844×390 and 390×844 touch viewports showed no overlaps and no console errors |
+
+| black river | **a third, playable world**: `MichiganAtlas.js` adds Black River — 6 regions, 8 roads/trails, 4 timber lookouts, 4 fuel stops, 8 signs, 11 named POIs, 6 upgrade crates and 3 permanent crossings — selected by `?map=michigan` from a new lobby button. `TerrainSystem` gained `clearings`, `surfaceZones` and `fordFloorAt`: settlement pads are flattened before grading, wet fields/known mud holes are classified off-trail, and a bridge deck pins the approach to the deck instead of the 0.85 m ford. `MichiganField` merges Smithville, the farm, mill, works and dam into per-site meshes (culled past 520 m), builds the three decks, persists upgrade crates in `INORLD_UPGRADES_michigan` and tops a parked truck up at the garage; `PointsOfInterest` keeps timber lookouts and skips ruins (`towerStyle: 'timber'`, `ruins: false`), `MesaField` is not built, and `TrailAtlas` marks POIs as diamonds and upgrades as cool dots. The Old Bridge is a 96 m plank span: two loads from the mill build it, with deck and ramp colliders. Verified in a Node harness: spawn `(-60.0, 6.61, -218.0)`, worst trail leg 8.1 %, bridge centres dry at `5.60 / 5.80 / 8.60`, river 0.95 m deep away from them, farm `mud`, old-bridge deck `6.23`; mission harness rebuilt the span on load 2 with 3 bodies. Not visually inspected and not driven in browser |
+
+Earlier work still in force: 150 m chunked props with distance LOD and far proxies,
+catenary wires removed, poles on one side only, shadow pass throttled, water mirror
+cadence, ground chunks culled past `1.6 ×` fog, half-res bloom, physics catch-up
+capped at 3 ticks, HUD at 12.5 Hz, atmosphere fog scale 0.34.
+| mobile landscape | **a quieter phone cockpit**: short landscape hides the duplicated PSI/drivetrain/gate panels, the atlas canvas, the progress bar and the FPS readout, shrinks the wheel to 104 px and pedals to 120 px, and keeps one compact top row; a new `[data-xh-hud-toggle]` button toggles `body.xh-hud-off`, which hides every panel and extra control and leaves only the wheel/arrows, gas and brake, staying visible as `SHOW` to bring the HUD back. The button is bottom-centre in landscape and above the wheel in portrait; emulated 844×390 and 390×844 touch viewports showed no overlaps and no console errors |
 | black river | **a third, playable world**: `MichiganAtlas.js` adds Black River — 6 regions, 8 roads/trails, 4 timber lookouts, 4 fuel stops, 8 signs, 11 named POIs, 6 upgrade crates and 3 permanent crossings — selected by `?map=michigan` from a new lobby button. `TerrainSystem` gained `clearings`, `surfaceZones` and `fordFloorAt`: settlement pads are flattened before grading, wet fields/known mud holes are classified off-trail, and a bridge deck pins the approach to the deck instead of the 0.85 m ford. `MichiganField` merges Smithville, the farm, mill, works and dam into per-site meshes (culled past 520 m), builds the three decks, persists upgrade crates in `INORLD_UPGRADES_michigan` and tops a parked truck up at the garage; `PointsOfInterest` keeps timber lookouts and skips ruins (`towerStyle: 'timber'`, `ruins: false`), `MesaField` is not built, and `TrailAtlas` marks POIs as diamonds and upgrades as cool dots. The Old Bridge is a 96 m plank span: two loads from the mill build it, with deck and ramp colliders. Verified in a Node harness: spawn `(-60.0, 6.61, -218.0)`, worst trail leg 8.1 %, bridge centres dry at `5.60 / 5.80 / 8.60`, river 0.95 m deep away from them, farm `mud`, old-bridge deck `6.23`; mission harness rebuilt the span on load 2 with 3 bodies. Not visually inspected and not driven in a browser |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,

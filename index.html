@@ -9,8 +9,8 @@
     />
     <meta name="theme-color" content="#0d1117" />
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./styles.css?v=12" />
-    <link rel="stylesheet" href="./src/hud-styles.css?v=5" />
+    <link rel="stylesheet" href="./styles.css?v=13" />
+    <link rel="stylesheet" href="./src/hud-styles.css?v=7" />
     <title>Over The Hill — Co-Op Off-Road Expedition</title>
   </head>
   <body>
@@ -61,10 +61,19 @@
 
         <div class="lobby-section">
           <div class="lobby-section-head">EXPEDITION MAP</div>
-          <div class="play-row">
-            <button class="lobby-btn ghost" data-map="valley">HIGHLAND VALLEY</button>
-            <button class="lobby-btn ghost" data-map="dunes">DUNE SEA</button>
-            <button class="lobby-btn ghost" data-map="michigan">BLACK RIVER</button>
+          <div class="map-grid">
+            <button class="map-card" data-map="valley">
+              <span class="map-card-title">Highland Valley</span>
+              <span class="map-card-desc">Alpine passes, pine forests, river fords</span>
+            </button>
+            <button class="map-card" data-map="dunes">
+              <span class="map-card-title">Dune Sea</span>
+              <span class="map-card-desc">Transverse dunes, salt pan, basalt rim</span>
+            </button>
+            <button class="map-card" data-map="michigan">
+              <span class="map-card-title">Black River</span>
+              <span class="map-card-desc">Timber mills, bridges, mud flats, wetlands</span>
+            </button>
           </div>
           <p class="lobby-note" id="map-note">Loading the expedition map…</p>
         </div>
