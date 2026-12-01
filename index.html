@@ -9,73 +9,115 @@
     />
     <meta name="theme-color" content="#0d1117" />
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./styles.css?v=13" />
-    <link rel="stylesheet" href="./src/hud-styles.css?v=7" />
+    <link rel="stylesheet" href="./styles.css?v=14" />
+    <link rel="stylesheet" href="./src/hud-styles.css?v=9" />
     <title>Over The Hill — Co-Op Off-Road Expedition</title>
   </head>
   <body>
     <!-- WebGL canvas mount point; everything else floats above it. -->
     <div id="app"></div>
 
-    <!-- ============ LOBBY OVERLAY (Phase 6) ============ -->
+    <!-- ============ LOBBY / START FLOW ============
+         Four steps, one card: START → GARAGE → EXPEDITION MAP → PLAY.
+         UIManager owns the step switch (`[data-lobby-step]`, `[data-lobby-nav]`);
+         the map cards still reload the page, and the flow lands back on PLAY.
+    ============================================== -->
     <div id="lobby" class="lobby" inert>
       <div class="lobby-card">
-        <h1 class="lobby-title">Over The Hill</h1>
-        <p class="lobby-sub">Co-op off-road expedition · Phase 6: lobby, tactical HUD &amp; touch controls</p>
-
-        <div class="lobby-section">
-          <div class="lobby-section-head">SUV PAINT</div>
-          <div class="paint-grid" id="paint-grid"></div>
-        </div>
-
-        <div class="lobby-section">
-          <div class="lobby-section-head">ACCESSORIES</div>
-          <div class="acc-grid" id="acc-grid"></div>
-          <p class="lobby-note">Roof Rack unlocks Jerry Cans. Bullbar needs Spare Wheel.</p>
-        </div>
-
-        <div class="lobby-section">
-          <div class="lobby-section-head">PLAY</div>
-          <div class="play-row">
-            <button data-lobby="solo" class="lobby-btn primary">SOLO EXPEDITION</button>
+        <div class="lobby-head">
+          <div class="lobby-step-line">
+            <span class="lobby-step-index" id="lobby-step-index">01 / 04</span>
+            <span class="lobby-step-name" id="lobby-step-name">START</span>
           </div>
-          <div class="play-row">
-            <button data-lobby="host" class="lobby-btn accent">HOST CO-OP EXPEDITION</button>
-            <button id="copy-room-code" class="lobby-btn ghost" style="display:none" title="Copy room code to clipboard">COPY ROOM CODE</button>
-          </div>
-          <div class="play-row">
-            <button data-lobby="join" class="lobby-btn ghost">JOIN CO-OP EXPEDITION</button>
-          </div>
-          <div class="join-row" id="join-row" style="display:none">
-            <input
-              id="join-code-input"
-              class="lobby-input"
-              placeholder="ROOM CODE (e.g. MUD-842)"
-              maxlength="7"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button data-lobby="join-go" class="lobby-btn accent">CONNECT</button>
+          <div class="lobby-track" id="lobby-track" aria-hidden="true">
+            <span class="lobby-track-seg is-active"></span>
+            <span class="lobby-track-seg"></span>
+            <span class="lobby-track-seg"></span>
+            <span class="lobby-track-seg"></span>
           </div>
         </div>
 
-        <div class="lobby-section">
-          <div class="lobby-section-head">EXPEDITION MAP</div>
-          <div class="map-grid">
-            <button class="map-card" data-map="valley">
-              <span class="map-card-title">Highland Valley</span>
-              <span class="map-card-desc">Alpine passes, pine forests, river fords</span>
-            </button>
-            <button class="map-card" data-map="dunes">
-              <span class="map-card-title">Dune Sea</span>
-              <span class="map-card-desc">Transverse dunes, salt pan, basalt rim</span>
-            </button>
-            <button class="map-card" data-map="michigan">
-              <span class="map-card-title">Black River</span>
-              <span class="map-card-desc">Timber mills, bridges, mud flats, wetlands</span>
-            </button>
+        <!-- 01 START -->
+        <section class="lobby-step lobby-step-start" data-lobby-step="start" aria-label="Start menu">
+          <h1 class="lobby-title lobby-title-hero">Over The Hill</h1>
+          <p class="lobby-sub">A co-op off-road expedition. Fit the truck, pick a trail, then find out how far it gets you.</p>
+          <ol class="start-list">
+            <li><b>01</b><span>Garage — paint and accessories</span></li>
+            <li><b>02</b><span>Expedition map — highland valley, dune sea or Black River</span></li>
+            <li><b>03</b><span>Play — solo expedition or a co-op room</span></li>
+          </ol>
+        </section>
+
+        <!-- 02 GARAGE -->
+        <section class="lobby-step" data-lobby-step="garage" aria-label="Garage" hidden>
+          <div class="lobby-section">
+            <div class="lobby-section-head">SUV PAINT</div>
+            <div class="paint-grid" id="paint-grid"></div>
           </div>
-          <p class="lobby-note" id="map-note">Loading the expedition map…</p>
+
+          <div class="lobby-section">
+            <div class="lobby-section-head">ACCESSORIES</div>
+            <div class="acc-grid" id="acc-grid"></div>
+            <p class="lobby-note">Roof Rack unlocks Jerry Cans. Bullbar needs Spare Wheel.</p>
+          </div>
+        </section>
+
+        <!-- 03 EXPEDITION MAP -->
+        <section class="lobby-step" data-lobby-step="map" aria-label="Expedition map" hidden>
+          <div class="lobby-section">
+            <div class="map-grid">
+              <button class="map-card" data-map="valley">
+                <span class="map-card-title">Highland Valley</span>
+                <span class="map-card-desc">Alpine passes, pine forests, river fords</span>
+              </button>
+              <button class="map-card" data-map="dunes">
+                <span class="map-card-title">Dune Sea</span>
+                <span class="map-card-desc">Transverse dunes, salt pan, basalt rim</span>
+              </button>
+              <button class="map-card" data-map="michigan">
+                <span class="map-card-title">Black River</span>
+                <span class="map-card-desc">Timber mills, bridges, mud flats, wetlands</span>
+              </button>
+            </div>
+            <p class="lobby-note" id="map-note">Loading the expedition map…</p>
+          </div>
+        </section>
+
+        <!-- 04 PLAY -->
+        <section class="lobby-step" data-lobby-step="play" aria-label="Play" hidden>
+          <div class="play-summary">
+            <span class="play-summary-k">READY TO RUN</span>
+            <span class="play-summary-v" id="play-map-name">Highland Valley</span>
+          </div>
+
+          <div class="lobby-section">
+            <div class="play-row">
+              <button data-lobby="solo" class="lobby-btn primary">SOLO EXPEDITION</button>
+            </div>
+            <div class="play-row">
+              <button data-lobby="host" class="lobby-btn accent">HOST CO-OP EXPEDITION</button>
+              <button id="copy-room-code" class="lobby-btn ghost" style="display:none" title="Copy room code to clipboard">COPY ROOM CODE</button>
+            </div>
+            <div class="play-row">
+              <button data-lobby="join" class="lobby-btn ghost">JOIN CO-OP EXPEDITION</button>
+            </div>
+            <div class="join-row" id="join-row" style="display:none">
+              <input
+                id="join-code-input"
+                class="lobby-input"
+                placeholder="ROOM CODE (e.g. MUD-842)"
+                maxlength="7"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button data-lobby="join-go" class="lobby-btn accent">CONNECT</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="lobby-nav">
+          <button class="lobby-btn ghost lobby-nav-btn" data-lobby-nav="back" hidden>BACK</button>
+          <button class="lobby-btn accent lobby-nav-btn" data-lobby-nav="next">GARAGE</button>
         </div>
 
         <div class="lobby-footer">
@@ -268,6 +310,6 @@
     <!-- PeerJS is a UMD/IIFE bundle with no ESM exports; load it classic-style
          so it can assign window.Peer before the module graph runs. -->
     <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.1/dist/peerjs.min.js"></script>
-    <script type="module" src="./src/main.js?v=16"></script>
+    <script type="module" src="./src/main.js?v=17"></script>
   </body>
 </html>

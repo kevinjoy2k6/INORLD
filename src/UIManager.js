@@ -22,6 +22,17 @@
 import { PAINT_COLORS, PAINT_ORDER, ACCESSORIES, ACCESSORY_ORDER } from './VehicleMeshBuilder.js';
 import { normaliseRoomCode } from './NetworkManager.js';
 
+/* The lobby is a four-step flow: start → garage → map → play. The active step
+ * is kept in sessionStorage because switching maps reloads the page (the world
+ * is built at load); the reload then lands on Play, not back on the title. */
+const FLOW_KEY = 'INORLD_LOBBY_STEP';
+const FLOW_STEPS = [
+  { id: 'start', name: 'START', next: 'GARAGE' },
+  { id: 'garage', name: 'GARAGE', next: 'EXPEDITION MAP' },
+  { id: 'map', name: 'EXPEDITION MAP', next: 'PLAY' },
+  { id: 'play', name: 'PLAY', next: null },
+];
+
 export class UIManager {
   constructor({
     vehicle,
@@ -51,6 +62,7 @@ export class UIManager {
     this.toastEl = document.getElementById('toast');
 
     this._bindLobby();
+    this._bindFlow();
     this._bindHud();
     this._bindTouch();
     this._refreshPaintGrid();
@@ -160,6 +172,63 @@ export class UIManager {
           this._doJoin();
         }
       });
+    }
+  }
+
+  /* ---- four-step flow: start → garage → map → play ---- */
+  _bindFlow() {
+    this._flowSteps = Array.from(document.querySelectorAll('[data-lobby-step]'));
+    this._flowIndexEl = document.getElementById('lobby-step-index');
+    this._flowNameEl = document.getElementById('lobby-step-name');
+    this._flowSegs = Array.from(document.querySelectorAll('#lobby-track .lobby-track-seg'));
+    this._flowBack = document.querySelector('[data-lobby-nav="back"]');
+    this._flowNext = document.querySelector('[data-lobby-nav="next"]');
+    if (!this._flowSteps.length) {
+      this._flowStep = 0;
+      return;
+    }
+    this._flowBack?.addEventListener('click', () => this._flowTo(this._flowStep - 1));
+    this._flowNext?.addEventListener('click', () => this._flowTo(this._flowStep + 1));
+
+    let saved = null;
+    try {
+      saved = window.sessionStorage.getItem(FLOW_KEY);
+    } catch {
+      /* storage can be blocked; the flow then starts at the title */
+    }
+    const index = FLOW_STEPS.findIndex((step) => step.id === saved);
+    this._flowTo(index < 0 ? 0 : index, true);
+  }
+
+  _flowTo(index, force) {
+    if (!this._flowSteps || !this._flowSteps.length) return;
+    const next = Math.max(0, Math.min(FLOW_STEPS.length - 1, index));
+    if (!force && next === this._flowStep) return;
+    this._flowStep = next;
+    const step = FLOW_STEPS[next];
+
+    this._flowSteps.forEach((el) => {
+      const active = el.dataset.lobbyStep === step.id;
+      el.hidden = !active;
+      el.classList.toggle('is-active', active);
+    });
+    if (this._flowIndexEl) {
+      this._flowIndexEl.textContent = `0${next + 1} / 0${FLOW_STEPS.length}`;
+    }
+    if (this._flowNameEl) this._flowNameEl.textContent = step.name;
+    this._flowSegs.forEach((seg, i) => {
+      seg.classList.toggle('is-done', i < next);
+      seg.classList.toggle('is-active', i === next);
+    });
+    if (this._flowBack) this._flowBack.hidden = next === 0;
+    if (this._flowNext) {
+      this._flowNext.hidden = !step.next;
+      this._flowNext.textContent = step.next ?? '';
+    }
+    try {
+      window.sessionStorage.setItem(FLOW_KEY, step.id);
+    } catch {
+      /* the flow still works in memory when storage is unavailable */
     }
   }
 

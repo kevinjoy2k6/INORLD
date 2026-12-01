@@ -80,7 +80,7 @@ Opening `index.html` via `file://` will **not** work (module CORS).
 | `cannon-es` | 0.20.0 | `https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js` |
 | PeerJS | 1.5.1 | classic `<script>` — sets `window.Peer` (it has **no** ESM export) |
 
-Stylesheets: `./styles.css?v=11` and `./src/hud-styles.css?v=4`. Bump the query
+Stylesheets: `./styles.css?v=13` and `./src/hud-styles.css?v=9`. Bump the query
 string when you change them, because the dev server disables caching.
 
 ### 2.3 URL parameters / feature flags
@@ -115,9 +115,9 @@ a contract.
 
 | file | role |
 |---|---|
-| `index.html` (252) | canvas mount `#app`, lobby overlay, HUD skeleton, boot overlay, fatal overlay, toast, import map |
-| `styles.css` (2014) | all main-page styling: lobby, HUD legacy panels, touch cockpit, settings modal, responsive rules |
-| `src/hud-styles.css` (1618) | the ExpeditionHUD instrument cluster and rounded Trail Atlas frame (own stylesheet, `?v=4`) |
+| `index.html` (315) | canvas mount `#app`, four-step lobby flow, HUD skeleton, boot overlay, fatal overlay, toast, import map |
+| `styles.css` (2271) | all main-page styling: lobby flow, HUD legacy panels, touch cockpit, settings modal, responsive rules |
+| `src/hud-styles.css` (1926) | the ExpeditionHUD instrument cluster and rounded Trail Atlas frame (own stylesheet, `?v=9`) |
 | `serve.py` (40) | static server described above |
 | `README.md` | one line: `# INORLD` |
 | `INORLD.zip` | distribution snapshot (see 2.4) |
@@ -154,7 +154,7 @@ a contract.
 | `MissionManager.js` | ~1100 | `MissionManager`: watchtower scouting, the per-world haul, timber or plank bridge reconstruction, the plank span's deck and approach colliders |
 | `WinchSystem.js` | 541 | `WinchSystem`: static anchors, truck-to-truck rescue, fuel transfer |
 | `NetworkManager.js` | 1180 | `STUN_SERVERS`, `MAX_PEERS`, `makeRoomCode`, `normaliseRoomCode`, `roomCodeToPeerId`, `isPeerIdValidForRoom`, `vehicleSnapshot`, `NetworkManager` |
-| `UIManager.js` | 905 | `UIManager`: lobby DOM, legacy HUD wiring, touch controls |
+| `UIManager.js` | 983 | `UIManager`: lobby DOM and its start → garage → map → play flow, legacy HUD wiring, touch controls |
 | `ExpeditionHUD.js` | ~990 | `ExpeditionHUD`: gear gate, CTIS cluster, drivetrain switches, expedition pill, mobile cockpit; owns the single HUD update passed by `main.js` |
 | `TrailAtlas.js` | 430 | `TrailAtlas`: rounded, heading-up local map made from north-west-shaded triangular `Path2D` facets, final route polylines, watchtower/fuel markers, an objective arrow, and the nearest place name handed back to the atlas header |
 | `GraphicsSettingsUI.js` | 574 | `GraphicsSettingsUI`: three-tab settings drawer, hardware banner, live hot-swap |
@@ -1287,8 +1287,12 @@ frame.
 ### 14.1 Shell (`index.html`)
 
 `#app` (canvas), `#boot` (loading, `.done` on first frame), `#fatal`
-(`#fatal-message`, `#fatal-detail`, `.show`), `#lobby` (paint grid `#paint-grid`, accessories `#acc-grid`, play buttons `[data-lobby="solo|host|join|join-go"]`,
-  map-grid `#map-grid` with `.map-card` selectors `[data-map="valley|dunes|michigan"]`,
+(`#fatal-message`, `#fatal-detail`, `.show`), `#lobby` (four step sections
+`[data-lobby-step="start|garage|map|play"]`, step header `#lobby-step-index` /
+`#lobby-step-name`, progress `#lobby-track`, nav `[data-lobby-nav="back|next"]`,
+paint grid `#paint-grid`, accessories `#acc-grid`, play buttons `[data-lobby="solo|host|join|join-go"]`,
+  map-grid `.map-grid` with `.map-card` selectors `[data-map="valley|dunes|michigan"]`,
+run summary `#play-map-name`,
 `#join-row`, `#join-code-input`, `#copy-room-code`), `#toast`, `#hud`, touch
 cockpit `#touch-ui`, settings modal, expedition panels `#panel-gearbox`,
 `#panel-psi`, `#panel-squad`, `#gear-grid`, `#psi-slider`, `#squad-list`,
@@ -1303,7 +1307,8 @@ controls-only toggle `[data-xh-hud-toggle]` / `[data-xh-hud-toggle-label]`.
 
 ### 14.2 Who owns what
 
-- `UIManager` — lobby overlay, paint/accessory grids, legacy HUD wiring, touch
+- `UIManager` — lobby overlay and its start → garage → map → play flow
+  (`_bindFlow` / `_flowTo`), paint/accessory grids, legacy HUD wiring, touch
   buttons, network callbacks, `_inLobby` flag.
 - `ExpeditionHUD` — gear gate, CTIS cluster, drivetrain rockers, expedition pill
   (room, squad distances, watchtower/timber counters and the **NEXT** row: the
@@ -1403,6 +1408,64 @@ tapping a card sets `?map=<key>` and reloads the expedition.
   one-off build and a latest draw reading of 0.2 ms; those are observations from
   that single run, not a benchmark or a general frame-rate claim. Narrow headers wrap
   instead of clipping the range/heading label.
+
+### 14.6 Instrument legibility
+
+The cluster has to be read in one glance while the truck is moving, so each
+instrument states what its number means instead of leaning on decoration:
+
+- **PSI gauge.** Ten-degree tick marks inside the arc band, long every 40°, plus
+  `8` / `35` at the two ends of the sweep, and the numeric readout carries its own
+  `PSI` unit. The readout used to share the dial centre with an SVG `PSI` label
+  and the two collided at every size.
+- **One control per job.** The PSI block is `− PSI` / `+ PSI` hold buttons and a
+  three-preset row (`32 ROAD`, `18 TRAIL`, `10 BOG`); `18 TRAIL` previously
+  appeared twice, once in each row.
+- **RPM arc.** The top 17.5 % of the arc is drawn as a rust redline band, and the
+  live amber arc switches to rust above `rpmPct > 0.82` — the shift cue is the
+  arc itself, not a separate lamp.
+- **Focus and press.** `:focus-visible` gives every HUD and cockpit control a
+  2 px amber ring for keyboard users, and `.xh-btn:active` moves 1 px so the pill
+  buttons read as hardware.
+
+### 14.7 Minimal HUD (default)
+
+`body.xh-minimal` is set on load unless `localStorage.INORLD_HUD_MINIMAL` is
+`'0'`, so the cluster opens quiet. What stays visible:
+
+| kept | hidden |
+|---|---|
+| expedition pill head + the `NEXT` objective row with bearing | room code, squad list, watchtower/haul counters, mission bar, Trail Atlas, SOS |
+| top-right camera, beams, photo, settings | FPS pill, graphics-preset pill |
+| one bottom-centre strip: speed, RPM arc, gear, fuel | CTIS/PSI cluster, the five drivetrain rockers, chassis lamps, winch bar, shift gate |
+
+`[data-xh-density]` in the top bar swaps the label between `MINIMAL` and `FULL`,
+returns every panel, and writes the choice back to `INORLD_HUD_MINIMAL`. It is a
+view toggle only: the hidden switches keep their handlers, the keyboard shortcuts
+(`G`, `F`, `T`, `E`, `Shift`, `[` / `]`) are untouched, and the mobile cockpit is
+unaffected because those panels are already `display: none` on touch. `T` and
+photo mode still work in either density.
+
+### 14.8 Start flow (start → garage → map → play)
+
+The lobby is one card with four sections (`[data-lobby-step="start|garage|map|play"]`).
+`UIManager._flowTo()` renders exactly one of them (`hidden` on the rest) and
+updates the header, which reads `01 / 04` plus the step name over a four-segment
+track (`.lobby-track-seg`, done / active states).
+
+| step | content | next label |
+|---|---|---|
+| `start` | hero title, one-line pitch, the route through the other three steps | `GARAGE` |
+| `garage` | `#paint-grid`, `#acc-grid` — the same buttons and handlers as before | `EXPEDITION MAP` |
+| `map` | `.map-grid` with the three `[data-map]` cards and `#map-note` | `PLAY` |
+| `play` | run summary (`#play-map-name`) and `[data-lobby="solo|host|join|join-go"]` | — (NEXT hidden) |
+
+`[data-lobby-nav="back|next"]` steps backward and forward; BACK is hidden on
+`start`. The active step is saved in `sessionStorage.INORLD_LOBBY_STEP`, so a
+reload reopens the flow where it was. The map cards still reload the page (the
+world is built at load, §14.5), and that handler writes `play` before navigating,
+so the player comes back to the run they just configured instead of the title
+screen. Garage toggles, room codes and `_enterGame()` are unchanged.
 
 ---
 
@@ -1719,6 +1782,7 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | dune switchbacks | **the rim hairpins driven properly**: a waypoint follower (brake to ~8.6 km/h, pass the vertex, accelerate out) completes the 513 m `rim-switchbacks` in 78 s at 24 km/h average / 46 km/h peak with 0 stalls, where the fixed-lookahead autopilot cut across the 115–124° corners and stalled. The truck tracks the centreline to 0.1 m on the straights and swings 6.7 m at the apex, still inside the 9.3 m flat platform the corridor grader lays down; grades 2.8 % mean, 9.5 % max over 10 m, +12.8 m of climb |
 | world sand | **sand becomes a per-world surface**: `BIOMES.sand` returns to the valley's 0.46 grip / 380 viscosity / 0.075 roll resistance, and `TerrainSystem` now builds `this.surfaces` from a new `WORLD_DEF.surfaces` override that the Dune Sea supplies (0.58 / 200 / 0.045), grassy variant included. Verified in both worlds: valley sand reads 0.46/380/0.075 with an unchanged boot (spawn −134.4, 6.10, −694.4; 9 000 trees, 900 boulders, 26 000 pebbles, 26 paths), dune sand 0.58/200/0.045, and a 4L/10 psi restart still crests the faces it crested before |
 | dune missions | **the dune sea runs its own haul**: `WORLD_DEF.missions.haul` moved the haul kit out of `MissionManager` — pickup and drop sites, zone radii, labels, toasts and completion — and the valley's `TIMBER_KIT` is the default, so the mill, the bridge and every measured milestone are unchanged. The dune sea hauls FUEL: Pan Fuel Dump (`700, 22`) to Black Rim Relay (`320, 532`), with a tank-and-drums depot and a leaning pylon that lights into a mast on the second load; the ruined river gatehouse is skipped there (`riverGate: false`). Save state is now keyed by world (`INORLD_EXPEDITION_dunes`), the HUD reads `getProgress()` so it shows `FUEL` and the real tower count (4, not 3), and both kits were driven end to end in a Node harness (valley: `LOADED 1 TIMBER BUNDLE` → `BRIDGE BUILT`; dunes: `LOADED 1 FUEL DRUM` → `RELAY LIT`), bridge and mast becoming visible on the second delivery |
+| lobby flow | **start → garage → map → play**: the single lobby card became a four-step flow in `UIManager` (`_bindFlow` / `_flowTo`, `[data-lobby-step]`, `[data-lobby-nav]`), with a `01 / 04` step header, a four-segment progress track and a short fade between steps; the PLAY step names the loaded map (`#play-map-name`) and the chosen step is persisted in `sessionStorage.INORLD_LOBBY_STEP`, so the map-card reload (the world is built at load) lands back on PLAY. Paint/accessory handlers, room codes and `_enterGame()` are untouched |
 | dune winch line | **crests with something to hook on**: `WORLD_DEF.anchors` adds seven authored posts across the open erg (`WINCH_LINE`, −720…−240), registered as `pole` anchors with the same non-colliding body as a route marker, and signed `WINCH LINE` at its east end. `WORLD_DEF.mesaFreeRegions = ['erg']` keeps `MesaField` out of the sand sea, which removes the 16 m box collider the restart study hit 15.8 m up a face (the 39 % pitch is untouched terrain and is not re-graded); the valley passes an empty set and rebuilds the same rock. A fourth fuel stop (Redwater Fuel, −560/−640) closes the 1.5 km gap at the oasis |
 | co-op world match | **a room is one world**: `host-sync` now carries `mapId`/`mapLabel`, and a joiner on the other map is told which world the host is driving, sends the room code to `sessionStorage` (`INORLD_REJOIN`), disconnects and reloads into `?map=<host>`; `main.js` rejoins the same code once the new heightfield exists. Before this, a dune-sea host and a valley joiner shared one seed, spawn point and mission state across two different terrains |
 | sand prompts | **sand says what it wants**: 1.6 s of throttle-on-sand wheelspin (maximum slip above 0.45, under 12 km/h) prompts `PRESS X TO AIR DOWN` above 16 psi and `EASE OFF AND KEEP MOMENTUM` below it, on a 15 s cooldown, naming the key that exists. Sand also stopped staining the truck: it accumulates a pale dust film (`TactileVFX.dust`, washed off by water) instead of routing through the brown mud coat |
@@ -1736,6 +1800,8 @@ cadence, ground chunks culled past `1.6 ×` fog, half-res bloom, physics catch-u
 capped at 3 ticks, HUD at 12.5 Hz, atmosphere fog scale 0.34.
 | mobile landscape | **a quieter phone cockpit**: short landscape hides the duplicated PSI/drivetrain/gate panels, the atlas canvas, the progress bar and the FPS readout, shrinks the wheel to 104 px and pedals to 120 px, and keeps one compact top row; a new `[data-xh-hud-toggle]` button toggles `body.xh-hud-off`, which hides every panel and extra control and leaves only the wheel/arrows, gas and brake, staying visible as `SHOW` to bring the HUD back. The button is bottom-centre in landscape and above the wheel in portrait; emulated 844×390 and 390×844 touch viewports showed no overlaps and no console errors |
 | black river | **a third, playable world**: `MichiganAtlas.js` adds Black River — 6 regions, 8 roads/trails, 4 timber lookouts, 4 fuel stops, 8 signs, 11 named POIs, 6 upgrade crates and 3 permanent crossings — selected by `?map=michigan` from a new lobby button. `TerrainSystem` gained `clearings`, `surfaceZones` and `fordFloorAt`: settlement pads are flattened before grading, wet fields/known mud holes are classified off-trail, and a bridge deck pins the approach to the deck instead of the 0.85 m ford. `MichiganField` merges Smithville, the farm, mill, works and dam into per-site meshes (culled past 520 m), builds the three decks, persists upgrade crates in `INORLD_UPGRADES_michigan` and tops a parked truck up at the garage; `PointsOfInterest` keeps timber lookouts and skips ruins (`towerStyle: 'timber'`, `ruins: false`), `MesaField` is not built, and `TrailAtlas` marks POIs as diamonds and upgrades as cool dots. The Old Bridge is a 96 m plank span: two loads from the mill build it, with deck and ramp colliders. Verified in a Node harness: spawn `(-60.0, 6.61, -218.0)`, worst trail leg 8.1 %, bridge centres dry at `5.60 / 5.80 / 8.60`, river 0.95 m deep away from them, farm `mud`, old-bridge deck `6.23`; mission harness rebuilt the span on load 2 with 3 bodies. Not visually inspected and not driven in a browser |
+| HUD legibility | **instruments that say what they mean**: the PSI dial gained ten-degree tick marks with `8` / `35` end labels, its numeric readout moved into a flex row with its own `PSI` unit so it no longer collides with the SVG label, and the duplicated `18 TRAIL` button was removed (the block is now `− PSI` / `+ PSI` over the three presets). The RPM arc draws its redline as a rust band for the top 17.5 % and turns rust above 82 %; HUD and cockpit controls got `:focus-visible` rings and a 1 px press offset. Stylesheet `?v=8` |
+| minimal HUD | **quiet by default**: the cluster now opens in `body.xh-minimal` — speed, RPM, gear, fuel, the `NEXT` objective with its bearing arrow and the top-bar actions; the CTIS cluster, drivetrain rockers, chassis lamps, winch bar, shift gate, room code, squad list, counters, mission bar, atlas, FPS and preset pills are hidden. A new `[data-xh-density]` top-bar button toggles `MINIMAL` / `FULL`, keeps `aria-pressed` in step and persists the choice as `INORLD_HUD_MINIMAL` (`'0'` means full). Nothing functional was removed: hidden switches keep their handlers and every keyboard shortcut still works. Stylesheet `?v=9` |
 
 Earlier work still in force: 150 m chunked props with distance LOD and far proxies,
 catenary wires removed, poles on one side only, shadow pass throttled, water mirror
@@ -1772,7 +1838,10 @@ for f in src/*.js src/audio/*.js; do node --check "$f" || echo "FAIL $f"; done
    `TIMBER` still shows the delivery and a finished bridge is still driveable
    (`__game.missionManager.getState()`). Join a room as a guest and confirm
    `INORLD_EXPEDITION` is left untouched.
-8. `?map=michigan`: the lobby's BLACK RIVER button reloads into it; `__map.id`
+8. Lobby flow: `01 START` → `GARAGE` → `EXPEDITION MAP` → `PLAY`; BACK walks
+   back a step, STEP `01` hides BACK, and the PLAY step names the loaded map.
+   Pick a different map card and the reload must reopen on PLAY.
+9. `?map=michigan`: the lobby's BLACK RIVER button reloads into it; `__map.id`
    must be `michigan`. Check `__michigan.sites.length` (buildings + 3 decks), that
    the mill/farm/works/dam stand clear of their roads, and that the three
    permanent crossings are dry under the deck. Deliver two plank loads and drive

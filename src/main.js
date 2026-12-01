@@ -190,13 +190,22 @@ try {
       const url = new URL(window.location.href);
       if (next === 'valley') url.searchParams.delete('map');
       else url.searchParams.set('map', next);
+      // The world is built at load, so this is a reload; tell the lobby flow to
+      // come back on the Play step instead of sending the player back to START.
+      try {
+        window.sessionStorage.setItem('INORLD_LOBBY_STEP', 'play');
+      } catch {
+        /* private mode: the reload simply starts at the title screen */
+      }
       window.location.href = url.toString();
     });
   }
   const mapNote = document.getElementById('map-note');
   if (mapNote) {
-    mapNote.textContent = `${MAP.label} loaded. Switching a map reloads the expedition.`;
+    mapNote.textContent = `${MAP.label} loaded. Picking another trail reloads the expedition into it.`;
   }
+  const playMapName = document.getElementById('play-map-name');
+  if (playMapName) playMapName.textContent = MAP.label;
 } catch {
   /* no lobby on this page: the URL parameter still selected the world */
 }
