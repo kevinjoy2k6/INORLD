@@ -184,17 +184,23 @@ export class WaterSystem {
       .replace(
         'gl_FragColor = vec4( outgoingLight, alpha );',
         `
-        // ---- stylised depth ramp + binary shoreline foam ----
-        // Shallow water is translucent grey-tan, deep water saturated turquoise,
-        // with a hard step of white foam exactly at the waterline. No gradient
-        // smoke: the style wants crisp cut-outs.
+        // ---- depth ramp + broken shoreline foam ----
+        // Shallow water is translucent grey-tan and deep water saturated
+        // turquoise. Foam used to be a binary cut-out along the waterline;
+        // real foam is a broken, breathing band that thins as the bank falls
+        // away, so the edge now fades and the ripple pattern tears it apart.
         float depth = max( vDepth, 0.0 );
-        float shallow = 1.0 - smoothstep( 0.1, 1.4, depth );
+        float shallow = 1.0 - smoothstep( 0.1, 1.8, depth );
 
         outgoingLight = mix( outgoingLight, shallowTint, shallow * 0.42 * shoreTint );
 
         float ripple = 0.5 + 0.5 * sin( depth * 18.0 - time * 1.6 + surfaceNormal.x * 4.0 );
-        float foam = ( 1.0 - smoothstep( 0.0, 0.32, depth ) ) * step( 0.72, ripple ) * shoreTint;
+        float lapping = 0.5 + 0.5 * sin( depth * 29.0 - time * 2.3 + surfaceNormal.z * 6.0 );
+        // The band follows the bank and becomes patchier as it gets deeper: a
+        // solid white line at the waterline is the one cue that reads as paint.
+        float shoreBand = 1.0 - smoothstep( 0.04, 0.42 + ripple * 0.24, depth );
+        float foamPattern = smoothstep( 0.34, 0.86, ripple * 0.68 + lapping * 0.32 );
+        float foam = shoreBand * foamPattern * shoreTint * 0.82;
         outgoingLight = mix( outgoingLight, foamColour, foam );
 
         float alphaOut = mix( 0.58, alpha, smoothstep( 0.0, 1.2, depth ) );

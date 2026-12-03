@@ -200,15 +200,26 @@ function createTireGeometry(radius, width, columns = 22) {
  * ------------------------------------------------------------------ */
 function createMaterials(paintHex) {
   return {
-    paint: new THREE.MeshStandardMaterial({
+    // Automotive paint is not one smooth dielectric: a coloured base coat sits
+    // under a clear resin layer. MeshStandardMaterial can only describe the
+    // base, which is why the truck read as matte plastic under the sky. The
+    // physical material's clearcoat is that second layer, and its tight
+    // reflection is what separates painted steel from a coloured solid.
+    paint: new THREE.MeshPhysicalMaterial({
       color: paintHex,
-      roughness: 0.38,
-      metalness: 0.26,
+      roughness: 0.42,
+      metalness: 0.18,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 0.9,
     }),
-    paintDark: new THREE.MeshStandardMaterial({
+    paintDark: new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(paintHex).multiplyScalar(0.72),
-      roughness: 0.55,
-      metalness: 0.2,
+      roughness: 0.5,
+      metalness: 0.15,
+      clearcoat: 0.75,
+      clearcoatRoughness: 0.24,
+      envMapIntensity: 0.8,
     }),
     darkPlastic: new THREE.MeshStandardMaterial({ color: 0x1b1e21, roughness: 0.88, metalness: 0.06 }),
     rubber: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.0, flatShading: true }),
@@ -216,14 +227,21 @@ function createMaterials(paintHex) {
     steel: new THREE.MeshStandardMaterial({ color: 0x6f757b, roughness: 0.42, metalness: 0.85 }),
     hub: new THREE.MeshStandardMaterial({ color: 0x24272b, roughness: 0.55, metalness: 0.55 }),
     chrome: new THREE.MeshStandardMaterial({ color: 0xc6ccd2, roughness: 0.22, metalness: 0.95 }),
-    // Low metalness on purpose: there is no environment map to reflect, and a
-    // metallic glass renders as opaque black, hiding the interior silhouette.
-    glass: new THREE.MeshStandardMaterial({
-      color: 0x1b2a35,
-      roughness: 0.08,
-      metalness: 0.2,
+    // Glass is a dielectric, not a tinted metal: it has a bright grazing-angle
+    // reflection over a dark, mostly transparent body. The PMREM sky now gives
+    // it something real to reflect, so the physical material's IOR and
+    // specular response replace the old low-metalness compromise.
+    glass: new THREE.MeshPhysicalMaterial({
+      color: 0x16232c,
+      roughness: 0.055,
+      metalness: 0.0,
+      ior: 1.52,
+      specularIntensity: 1.0,
+      envMapIntensity: 1.2,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
       transparent: true,
-      opacity: 0.66,
+      opacity: 0.58,
       depthWrite: false,
     }),
     interior: new THREE.MeshStandardMaterial({ color: 0x24272b, roughness: 0.94, metalness: 0.02 }),

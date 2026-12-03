@@ -401,6 +401,9 @@ export class AtmosphereAndPostFX {
     material.uniforms.uCloudDrift = { value: new THREE.Vector2(0.13, 0.04) };
     // x = elevation stretch, y = tiles across the full sky.
     material.uniforms.uCloudLayer = { value: new THREE.Vector2(1.7, 3.0) };
+    // Twilight fades the star field in and out with the phase blend instead of
+    // switching it on at the exact frame the night flag flips.
+    material.uniforms.uNight = { value: 0 };
 
     // A ShaderMaterial does not inject custom uniforms into the GLSL: they have
     // to be declared in the shader itself or the program fails to link and the
@@ -413,12 +416,40 @@ export class AtmosphereAndPostFX {
       uniform float uCloudCover;
       uniform vec2 uCloudDrift;
       uniform vec2 uCloudLayer;
+      uniform float uNight;
+
+      float starHash( vec2 p ) {
+        return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 );
+      }
 
       void main() {`,
       )
       .replace(
       marker,
       /* glsl */ `
+      // ---- stars ----
+      // A scattering model has no stars in it, so night was a clean blue-black
+      // gradient and read as an empty backdrop rather than a sky. One star per
+      // roughly square degree, jittered inside its cell so the grid never
+      // shows, then faded out toward the horizon and mixed under the clouds.
+      if ( uNight > 0.0 && direction.y > 0.01 ) {
+        vec2 starCoord = vec2( atan( direction.z, direction.x ), asin( clamp( direction.y, -1.0, 1.0 ) ) ) * 57.29578;
+        vec2 starCell = floor( starCoord );
+        vec2 starFrac = fract( starCoord ) - 0.5;
+        float starSeed = starHash( starCell );
+        vec2 starShift = vec2( starHash( starCell + 17.0 ), starHash( starCell + 43.0 ) ) - 0.5;
+        float starRadius = 0.035 + starSeed * 0.045;
+        float star = smoothstep( starRadius, 0.0, length( starFrac - starShift * 0.6 ) );
+        star *= step( 0.982, starSeed );
+        star *= smoothstep( 0.01, 0.12, direction.y );
+        vec3 starTint = mix(
+          vec3( 0.72, 0.82, 1.0 ),
+          vec3( 1.0, 0.92, 0.78 ),
+          starHash( starCell + 71.0 )
+        );
+        retColor += starTint * star * uNight * 1.15;
+      }
+
       // ---- cloud deck ----
       if ( direction.y > 0.0 ) {
         // Spherical mapping, not a flat plane at a fixed altitude. A plane
@@ -822,6 +853,11 @@ export class AtmosphereAndPostFX {
     this.baseFogDensity = lerp(a.fogDensity, b.fogDensity, smooth);
 
     this.renderer.toneMappingExposure = lerp(a.exposure, b.exposure, smooth);
+
+    // The star field follows the same phase blend as the light, so dusk does
+    // not cut from a bright sky to a full constellation in one frame.
+    const stars = this.sky?.material?.uniforms?.uNight;
+    if (stars) stars.value = lerp(a.night ? 1 : 0, b.night ? 1 : 0, smooth);
 
     const style = this.styleOverride;
     if (style) {

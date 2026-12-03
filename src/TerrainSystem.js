@@ -1494,6 +1494,68 @@ export class TerrainSystem {
     return texture;
   }
 
+  /**
+   * A tileable roughness field for the ground.
+   *
+   * A single roughness value makes every square metre of dirt meet the sun the
+   * same way, so the terrain had one broad highlight and no local variation.
+   * Real ground is a mix of dust, packed grit and darker damp patches, and the
+   * difference is mostly in how glossy each patch is, not its colour. This map
+   * multiplies the material's roughness, giving the specular response the same
+   * 7.5 m tiling as the grain and normal maps. It is deliberately gentle: dirt
+   * is still matte, it just is not uniformly matte.
+   */
+  _buildDetailRoughnessTexture() {
+    const size = 256;
+    const random = mulberry32(this.seed ^ 0x7a3f19c5);
+    const source = new Float32Array(size * size);
+    for (let i = 0; i < source.length; i += 1) source[i] = random();
+
+    // Two wrapped box blurs: the first clumps the noise into grit, the second
+    // opens it into patches large enough to survive mip-mapping at distance.
+    const blur = (input, radius) => {
+      const output = new Float32Array(size * size);
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          let sum = 0;
+          for (let oy = -radius; oy <= radius; oy += 1) {
+            const yy = (y + oy + size) % size;
+            for (let ox = -radius; ox <= radius; ox += 1) {
+              const xx = (x + ox + size) % size;
+              sum += input[yy * size + xx];
+            }
+          }
+          output[y * size + x] = sum / ((radius * 2 + 1) * (radius * 2 + 1));
+        }
+      }
+      return output;
+    };
+
+    const grit = blur(source, 1);
+    const patches = blur(source, 8);
+    const data = new Uint8Array(size * size * 4);
+    for (let i = 0; i < size * size; i += 1) {
+      // 0.78–1.0: a damp hollow catches a little more sky than dry dust, but
+      // the ground never turns into wet plastic.
+      const value = 0.78 + (grit[i] * 0.09 + patches[i] * 0.13);
+      const byte = Math.round(Math.min(1, value) * 255);
+      data[i * 4] = byte;
+      data[i * 4 + 1] = byte;
+      data[i * 4 + 2] = byte;
+      data[i * 4 + 3] = 255;
+    }
+
+    const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.generateMipmaps = true;
+    texture.anisotropy = 4;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
   async _buildMesh() {
     const count = VERTS * VERTS;
     const positions = new Float32Array(count * 3);
@@ -1648,6 +1710,7 @@ export class TerrainSystem {
 
     this.detailTexture = this._buildDetailTexture();
     this.detailNormalTexture = this._buildDetailNormalTexture();
+    this.detailRoughnessTexture = this._buildDetailRoughnessTexture();
 
     // Standard, not Lambert: the realistic pass needs a real specular response
     // so the sky and sun shape the ground, and the detail grain keeps it from
@@ -1659,7 +1722,8 @@ export class TerrainSystem {
       map: this.detailTexture,
       normalMap: this.detailNormalTexture,
       normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.97,
+      roughnessMap: this.detailRoughnessTexture,
+      roughness: 0.95,
       metalness: 0,
     });
     this.material.name = 'TerrainMaterial';
