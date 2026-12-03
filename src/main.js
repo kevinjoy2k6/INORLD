@@ -1911,10 +1911,16 @@ const governor = {
   // Chasing 120 used to destroy image quality on perfectly good 60 Hz GPUs.
   target: 60,
   // Supersample above native only while both the device and the pixel budget
-  // allow it; 1 CSS pixel per drawing-buffer pixel is the hard floor.
+  // allow it; the cap is where the frame budget says supersampling stops.
   cap: pixelBudgetCap(),
   retryAfter: 0,
-  floor: 1,
+  // Native 1:1 is the normal floor: a machine that can hold 60 FPS there never
+  // sees a smaller buffer. A fill-bound GPU (most phones and integrated parts)
+  // has nothing left to give at 1x though — the ladder can turn off shadows and
+  // grass, but the pixels are the cost — so the floor drops to 0.7x as the last
+  // resort. Below native three.js upscales through CSS for free and the sharpen
+  // pass hides most of the softness.
+  floor: 0.7,
   current: 1,
   strikes: 0,
   degrade: 0,
@@ -2035,8 +2041,11 @@ function fpsGovernor(dt) {
 
   if (smooth < target * 0.92 && governor.current > governor.floor) {
     // A missed 60 FPS deadline on a small machine compounds, so this moves in
-    // steps and immediately, rather than easing down over several windows.
-    const step = fps < target * 0.7 ? 0.15 : 0.07;
+    // steps and immediately, rather than easing down over several windows. A
+    // frame below 40 FPS is far enough from the target to take a bigger step,
+    // and a machine that low is usually fill-bound, where the step is the whole
+    // fix.
+    const step = fps < target * 0.7 ? 0.2 : 0.07;
     next = Math.max(governor.floor, governor.current - step);
     // Do not climb straight back into the ratio that just failed: give the 
     // machine four seconds before the resolution is allowed to grow again, so

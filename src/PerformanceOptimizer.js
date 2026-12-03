@@ -422,6 +422,7 @@ export class PerformanceOptimizer {
     }
 
     this.settings = sanitise(this.settings);
+    if (partial && 'pixelRatio' in partial) this._playerScaleDirty = true;
     this._applyAll(this.settings, { persist, silent: false });
     this._emit('settings');
     return this.settings;
@@ -449,7 +450,14 @@ export class PerformanceOptimizer {
   /* ================= live application ================= */
 
   _applyAll(settings, { persist, silent }) {
-    this._applyPixelRatio(settings.pixelRatio);
+    // While the frame governor owns resolution, re-pushing the player's stored
+    // ratio on every settings change would undo its downscale — and the ladder
+    // re-applies settings as it settles, so that was several times a second. A
+    // change the player actually made still wins, once.
+    const governorOwnsScale = this.externalScaleControl && !this._playerScaleDirty;
+    const ratio = governorOwnsScale ? (this.effectivePixelRatio ?? settings.pixelRatio) : settings.pixelRatio;
+    this._playerScaleDirty = false;
+    this._applyPixelRatio(ratio);
     this._applyShadows(settings);
     this._applyPostProcessing(settings);
     this._applyMudMode(settings);
@@ -466,7 +474,9 @@ export class PerformanceOptimizer {
   _applyPixelRatio(ratio) {
     const renderer = this.renderer;
     if (!renderer) return;
-    const value = Math.min(2, Math.max(1, ratio));
+    // 1x is the player's floor (the presets never ask for less), but the frame
+    // governor may render below native as a last resort on a fill-bound GPU.
+    const value = Math.min(2, Math.max(0.5, ratio));
     const width = Math.round(window.innerWidth * value);
     const height = Math.round(window.innerHeight * value);
     // Every ratio change reallocates the drawing buffer and the composer's
@@ -496,8 +506,10 @@ export class PerformanceOptimizer {
    * player's preset, and returns the value actually used.
    */
   scaleResolution(ratio) {
-    const value = this._applyPixelRatio(ratio) ?? Math.min(2, Math.max(1, ratio));
-    this.settings.pixelRatio = value;
+    const value = this._applyPixelRatio(ratio) ?? Math.min(2, Math.max(0.5, ratio));
+    // Deliberately not written into settings.pixelRatio: that value is the
+    // player's (and the preset's), it is what Settings displays and what gets
+    // saved. The live scale belongs to effectivePixelRatio only.
     this.effectivePixelRatio = value;
     return value;
   }
@@ -655,7 +667,13 @@ export class PerformanceOptimizer {
    * auto-scaler.
    */
   update(dt, nowMs) {
-    const ms = Math.max(0.1, dt * 1000);
+    // Wall clock, not the simulation step: dt is clamped at 0.1 s for physics
+    // stability, so a 9 FPS frame used to be recorded as 10 ms and the HUD read
+    // a healthy 60 while the game crawled.
+    const now = Number.isFinite(nowMs) ? nowMs : performance.now();
+    const wallMs = this._lastFrameAt ? now - this._lastFrameAt : dt * 1000;
+    this._lastFrameAt = now;
+    const ms = Math.max(0.1, Math.min(2000, wallMs));
     this._frameTimes[this._frameIndex] = ms;
     this._frameIndex = (this._frameIndex + 1) % this._frameTimes.length;
     this._frameCount = Math.min(this._frameCount + 1, this._frameTimes.length);
@@ -707,9 +725,11 @@ export class PerformanceOptimizer {
     }
   }
 
-  /** Window resize hook: re-apply the scale and keep the composer in sync. */
+  /** Window resize hook: keep the scale on screen and the composer in sync. */
   resize() {
-    this._applyPixelRatio(this.settings.pixelRatio);
+    // Keep whatever scale is actually on screen (the governor's, when it owns
+    // resolution) instead of snapping back to the saved ratio on every resize.
+    this._applyPixelRatio(this.effectivePixelRatio ?? this.settings.pixelRatio);
   }
 
   /** Called once per drawn frame, right after the final pass. */

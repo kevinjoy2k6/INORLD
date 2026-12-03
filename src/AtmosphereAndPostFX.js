@@ -616,10 +616,34 @@ export class AtmosphereAndPostFX {
     this.viewDistance = distance;
   }
 
-  onResolutionChanged() {
+  /**
+   * Rebuild the post chain for the renderer's current pixel ratio.
+   *
+   * EffectComposer snapshots `renderer.getPixelRatio()` when it is built and
+   * never looks at the renderer again, so a pixel-ratio change only moved the
+   * canvas: the scene, bloom, grade, sharpen and grain passes all kept
+   * rendering into the old, larger target. On a 2x display that is four times
+   * the fill of the buffer they were supposed to follow, and it made the
+   * governor's adaptive resolution almost free of benefit exactly when it was
+   * needed. The ratio is therefore pushed into the composer here.
+   */
+  onResolutionChanged(ratio) {
+    const requested = Number.isFinite(ratio) ? ratio : this.renderer.getPixelRatio();
+    const pixelRatio = Math.max(0.5, Math.min(2, requested));
     const size = this.renderer.getSize(new THREE.Vector2());
-    if (this.composer) this.composer.setSize(size.x, size.y);
-    if (this.bloom) this.bloom.resolution.set(size.x, size.y);
+    if (this.composer) {
+      if (typeof this.composer.setPixelRatio === 'function') {
+        this.composer.setPixelRatio(pixelRatio);
+      } else {
+        this.composer._pixelRatio = pixelRatio;
+      }
+      this.composer.setSize(size.x, size.y);
+    }
+    // Bloom must follow the real drawing buffer, not the CSS size: its chain is
+    // pure fill and the whole point of half-res bloom is to be half of what is
+    // actually rendered.
+    const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    if (this.bloom) this.bloom.resolution.set(buffer.x, buffer.y);
     this._syncSharpenTexel();
   }
 
@@ -657,11 +681,11 @@ export class AtmosphereAndPostFX {
     }
   }
 
-  resize(width, height) {
-    if (!this.composer) return;
-    this.composer.setSize(width, height);
-    if (this.bloom) this.bloom.resolution.set(width, height);
-    this._syncSharpenTexel();
+  resize() {
+    // The renderer is the single source of truth for the buffer size; going
+    // through onResolutionChanged keeps the composer's pixel ratio in step after
+    // a window resize as well as after a governor step.
+    this.onResolutionChanged();
   }
 
   /* ================================================================== *
