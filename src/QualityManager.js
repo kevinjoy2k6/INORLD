@@ -46,7 +46,10 @@ export const QUALITY_PRESETS = {
     shadows: true,
     shadowMapSize: 2048,
     shadowType: THREE.PCFSoftShadowMap,
-    shadowRadius: 3,
+    // A 4.7 cm shadow-map texel only needs a couple of texels of softening to
+    // read as a penumbra; radius 3 smeared every cast shadow into a soft blob
+    // and lost the contact between the tyre and the ground.
+    shadowRadius: 2,
     physicsSubSteps: 2,
     fixedTimeStep: 1 / 60,
     solverIterations: 12,
@@ -70,7 +73,7 @@ export const QUALITY_PRESETS = {
     // costs four times the shadow memory and fill for little visible gain.
     shadowMapSize: 2048,
     shadowType: THREE.PCFSoftShadowMap,
-    shadowRadius: 4,
+    shadowRadius: 2.5,
     physicsSubSteps: 3,
     fixedTimeStep: 1 / 60,
     solverIterations: 16,

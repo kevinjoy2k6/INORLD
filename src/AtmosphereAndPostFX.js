@@ -19,6 +19,7 @@
 
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { makeCloudNoiseTexture } from './StyleOverhaul.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -38,17 +39,23 @@ const PHASES = [
     elevation: 9,
     azimuth: 100,
     sunColor: 0xffd2a4,
-    sunIntensity: 1.9,
+    // ACES exposure needs a key that is clearly stronger than the sky fill,
+    // or every surface flattens into the same pale wash.
+    sunIntensity: 2.6,
     ambient: 0xdbe5ef,
-    ambientIntensity: 1.05,
+    ambientIntensity: 0.55,
     fogColor: 0xc2d0dc,
     fogDensity: 0.0095,
-    exposure: 1.0,
+    exposure: 0.8,
     bloom: 0.1,
     turbidity: 7.0,
     rayleigh: 2.6,
     mieCoefficient: 0.006,
     mieDirectionalG: 0.82,
+    // Fraction of the cloud deck that has closed over. A phase owns it the same
+    // way it owns the scattering: thin high cloud at dawn, a broken deck by
+    // noon, and a solid lid for the overcast phase.
+    cloudCover: 0.7,
     night: false,
     weather: 'mist',
   },
@@ -66,17 +73,18 @@ const PHASES = [
     // sun was never actually rendered; under linear tone mapping that value
     // clips every lit surface to white. The high-key palette lives here now.
     sunColor: 0xfff2d8,
-    sunIntensity: 1.35,
+    sunIntensity: 2.9,
     ambient: 0xf0e2d4,
-    ambientIntensity: 1.18,
+    ambientIntensity: 0.5,
     fogColor: 0xedc9b7,
     fogDensity: 0.0042,
-    exposure: 0.95,
+    exposure: 0.72,
     bloom: 0.12,
     turbidity: 2.4,
     rayleigh: 1.6,
     mieCoefficient: 0.0035,
     mieDirectionalG: 0.86,
+    cloudCover: 0.72,
     night: false,
     weather: 'clear',
   },
@@ -90,19 +98,23 @@ const PHASES = [
     // tone mapping a weak key plus a dark sky just went muddy. The grey comes
     // from turbidity below, the light from the hemisphere.
     sunColor: 0xc3ceda,
-    sunIntensity: 1.0,
+    sunIntensity: 1.6,
     ambient: 0xb4c2d0,
-    // 1.5 of ambient against a pale lid erased every facet on the alpine ridge:
-    // white snow, white fog and a white sky. Keep a little key and less fill.
-    ambientIntensity: 1.3,
+    // Overcast is diffuse by definition, so the fill still carries most of the
+    // scene — but not so much that the world becomes a white sheet.
+    ambientIntensity: 0.95,
     fogColor: 0x93a3b2,
     fogDensity: 0.0075,
-    exposure: 1.0,
+    exposure: 0.85,
     bloom: 0.07,
     turbidity: 16.0,
     rayleigh: 0.5,
     mieCoefficient: 0.02,
     mieDirectionalG: 0.55,
+    // A rain phase needs a closed lid, not a gradient: this is the phase where
+    // the cloud deck is most of the sky the player sees, so the threshold sits
+    // low enough that the gaps between cells close up.
+    cloudCover: 0.3,
     night: false,
     weather: 'rain',
   },
@@ -117,17 +129,18 @@ const PHASES = [
     elevation: 16,
     azimuth: 25,
     sunColor: 0xa9c0ec,
-    sunIntensity: 0.4,
+    sunIntensity: 0.55,
     ambient: 0x2f4665,
-    ambientIntensity: 0.62,
+    ambientIntensity: 0.35,
     fogColor: 0x0b1522,
     fogDensity: 0.014,
-    exposure: 1.3,
+    exposure: 1.1,
     bloom: 0.34,
     turbidity: 1.2,
     rayleigh: 0.35,
     mieCoefficient: 0.001,
     mieDirectionalG: 0.9,
+    cloudCover: 0.68,
     night: true,
     weather: 'clear',
   },
@@ -183,7 +196,60 @@ const SHARPEN_SHADER = {
       float edge = smoothstep( 0.003, 0.045, length( detail ) );
       float amount = uStrength * ( 0.4 + 0.6 * edge );
 
-      gl_FragColor = vec4( clamp( c + detail * amount, 0.0, 1.0 ), base.a );
+      gl_FragColor = vec4( max( c + detail * amount, 0.0 ), base.a );
+    }`,
+};
+
+/*
+ * Final camera pass: film grain and dither, in display space.
+ *
+ * Two artifacts of a clean digital render give a low-poly world away: the sky's
+ * smooth scattering gradient quantises into visible bands in 8 bits, and every
+ * surface is mathematically noiseless, which no real lens or sensor is. Grain
+ * in the shadows with a sub-Step dither before the canvas quantises fixes both,
+ * and it has to run after OutputPass because a linear HDR buffer is not where
+ * either artifact lives.
+ */
+const FILM_GRAIN_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uTime: { value: 0 },
+    uGrain: { value: 0.012 },
+    uDither: { value: 1 / 255 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uGrain;
+    uniform float uDither;
+    varying vec2 vUv;
+
+    float hash( vec2 p ) {
+      return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+    }
+
+    void main() {
+      vec4 texel = texture2D( tDiffuse, vUv );
+      vec3 c = texel.rgb;
+
+      // Per-pixel noise, re-seeded every frame so it crawls like film rather
+      // than sitting on the screen as a static pattern.
+      float grain = hash( gl_FragCoord.xy + fract( uTime ) * vec2( 137.0, 311.0 ) ) - 0.5;
+      float luma = dot( c, vec3( 0.299, 0.587, 0.114 ) );
+      // Shadows and midtones carry the grain; a bright sky stays clean.
+      c += grain * uGrain * mix( 1.4, 0.3, smoothstep( 0.15, 0.9, luma ) );
+
+      // Half an 8-bit step of noise is enough to break a banded gradient: the
+      // eye averages the dither away and the steps disappear.
+      c += ( hash( gl_FragCoord.xy * 1.7 ) - 0.5 ) * uDither;
+
+      gl_FragColor = vec4( clamp( c, 0.0, 1.0 ), texel.a );
     }`,
 };
 
@@ -267,6 +333,9 @@ export class AtmosphereAndPostFX {
     u.rayleigh.value = 1.6;
     u.mieCoefficient.value = 0.0035;
     u.mieDirectionalG.value = 0.86;
+    // Real skies are never the clean gradient a scattering model produces on
+    // its own; a broken cloud deck is what makes the horizon read as air.
+    this._installCloudDeck();
 
     /* ---- fog + ambient ---- */
     this.scene.fog = new THREE.FogExp2(0xd9c9b0, 0.008);
@@ -305,14 +374,126 @@ export class AtmosphereAndPostFX {
   }
 
   /* ================================================================== *
+   *  cloud deck
+   * ================================================================== */
+
+  /**
+   * Draw a cloud layer inside the physical sky shader.
+   *
+   * The Sky shader is a pure scattering solution, so the sky it produced was a
+   * flawless, empty gradient — the single most artificial thing left in the
+   * frame. The deck is sampled in spherical coordinates (azimuth, elevation)
+   * rather than from a plane at a fixed altitude: a plane projection stacks the
+   * whole layer into a few pixels at the horizon, which is exactly where a chase
+   * camera spends its sky. Density and colour come out of the sky's own radiance, so
+   * the deck is white at noon, peach at golden hour and nearly black at night
+   * without a single extra uniform knowing what time it is.
+   */
+  _installCloudDeck() {
+    const material = this.sky?.material;
+    if (!material || material.userData.cloudsInstalled) return;
+    const marker = 'gl_FragColor = vec4( retColor, 1.0 );';
+    if (!material.fragmentShader.includes(marker)) return;
+
+    this._cloudMap = makeCloudNoiseTexture(256);
+    material.uniforms.uCloudMap = { value: this._cloudMap };
+    material.uniforms.uCloudCover = { value: 0.66 };
+    material.uniforms.uCloudDrift = { value: new THREE.Vector2(0.13, 0.04) };
+    // x = elevation stretch, y = tiles across the full sky.
+    material.uniforms.uCloudLayer = { value: new THREE.Vector2(1.7, 3.0) };
+
+    // A ShaderMaterial does not inject custom uniforms into the GLSL: they have
+    // to be declared in the shader itself or the program fails to link and the
+    // sky stops drawing entirely.
+    material.fragmentShader = material.fragmentShader
+      .replace(
+        'void main() {',
+        /* glsl */ `
+      uniform sampler2D uCloudMap;
+      uniform float uCloudCover;
+      uniform vec2 uCloudDrift;
+      uniform vec2 uCloudLayer;
+
+      void main() {`,
+      )
+      .replace(
+      marker,
+      /* glsl */ `
+      // ---- cloud deck ----
+      if ( direction.y > 0.0 ) {
+        // Spherical mapping, not a flat plane at a fixed altitude. A plane
+        // projection compresses the whole deck into a couple of pixels right at
+        // the horizon, which is exactly where a chase camera spends its sky, so
+        // the clouds were technically there and practically invisible. The
+        // elevation axis is stretched by uCloudLayer.x so the cells stay wider
+        // than they are tall and still read as a layer overhead.
+        float elev = asin( clamp( direction.y, 0.0, 1.0 ) );
+        float azim = atan( direction.z, direction.x );
+        vec2 cloudUv = vec2( azim * 0.1591549, elev * 0.1591549 * uCloudLayer.x ) * uCloudLayer.y;
+        cloudUv += uCloudDrift;
+        float density = texture2D( uCloudMap, cloudUv ).r;
+        // A narrow ramp is what separates a cumulus edge from a milky haze: the
+        // noise field averages about 0.5, so a wide smoothstep turned most of
+        // the sky into half-transparent wash instead of distinct cloud.
+        density = smoothstep( uCloudCover, uCloudCover + 0.16, density );
+        // Self-shadowing. One density read gives every cell the same flat tone,
+        // which is exactly what makes a procedural deck read as a texture
+        // wrapped on the dome. Sampling the field again, offset along the sun's
+        // azimuth, says which side of a cell faces the light: where the field
+        // thins toward the sun the cloud edge is lit, and where it thickens the
+        // surface is in its own shade.
+        float sunAzim = atan( vSunDirection.z, vSunDirection.x );
+        vec2 sunStep = vec2( cos( sunAzim ), sin( sunAzim ) * 0.55 ) * 0.06;
+        float densityToSun = texture2D( uCloudMap, cloudUv + sunStep ).r;
+        float relief = clamp( 0.5 + ( densityToSun - density ) * 8.0, 0.15, 1.0 );
+        // How much light the sky itself is carrying. At night the same deck must
+        // not turn moonlit white just because its lit tone is mixed toward
+        // white; the lift scales with the radiance the deck is sitting in.
+        float skyLum = clamp( dot( retColor, vec3( 0.299, 0.587, 0.114 ) ) * 2.4, 0.0, 1.0 );
+        // The deck thins toward the horizon: at a few degrees of elevation a
+        // cloud layer is kilometres deep and reads as haze, and letting it cover
+        // that band turned the whole sky into one white sheet. Clouds keep their
+        // structure where the eye expects it, higher in the frame, while the
+        // scattering gradient still owns the horizon.
+        float band = smoothstep( 0.02, 0.14, direction.y );
+        // Bases are thicker and dirtier than tops, so the layer gets the vertical
+        // gradient of a real overcast instead of one flat wash.
+        float baseShade = mix( 0.5, 1.0, smoothstep( 0.015, 0.2, direction.y ) );
+        vec3 cloudShade = retColor * 0.58 * baseShade;
+        vec3 cloudLit = mix( retColor, vec3( 1.0 ), 0.62 ) * mix( 0.3, 1.0, skyLum );
+        vec3 cloud = mix( cloudShade, cloudLit, relief );
+        // A denser cell is a deeper one: a little more opacity, a little more
+        // contrast against the sky behind it.
+        cloud *= 0.88 + 0.24 * density;
+        float sunFacing = clamp( dot( direction, vSunDirection ), 0.0, 1.0 );
+        cloud += retColor * pow( sunFacing, 8.0 ) * 0.3 * density;
+        retColor = mix( retColor, cloud, density * band * 0.92 );
+      }
+
+      gl_FragColor = vec4( retColor, 1.0 );`,
+      );
+    material.needsUpdate = true;
+    material.userData.cloudsInstalled = true;
+  }
+
+  /* ================================================================== *
    *  composer
    * ================================================================== */
 
   _buildComposer() {
     const size = this.renderer.getSize(new THREE.Vector2());
+    // Silhouettes are the one thing a faceted world cannot fake: with no MSAA
+    // every ridge, tyre and pine edge is a staircase of hard pixels. The
+    // composer renders into its own target, so the canvas's own antialias flag
+    // never applied to anything drawn through it — the whole graded frame was
+    // aliased. A 4x resolve on the half-float target is the largest realism
+    // gain per millisecond in the pipeline; LOW keeps it off because two extra
+    // full-screen resolves are real fill on an integrated GPU.
+    const maxSamples = this.renderer.capabilities?.maxSamples ?? 0;
+    const samples = this.quality?.tier === 'LOW' ? 0 : Math.min(4, maxSamples);
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
-      samples: 0,
+      samples,
     });
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -341,16 +522,15 @@ export class AtmosphereAndPostFX {
     this.grade = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null },
-        // Part of the grade's chroma now lives in the baked palette so the
-        // no-post path keeps it. Measured back: palette ×1.15 plus 1.2 here
-        // reproduces the old 1.3 on screen (chroma 94 → 95 on canyon sand).
-        saturation: { value: 1.06 },
-        // More punch, less lift: a 0.04 lift on every channel was washing the
-        // shadows grey and flattening the facets the style depends on.
-        contrast: { value: 1.04 },
-        lift: { value: 0.02 },
-        warm: { value: new THREE.Vector3(1.04, 1.0, 0.94) },
-        cool: { value: new THREE.Vector3(0.93, 0.98, 1.09) },
+        // ACES desaturates a touch on the way through, so the grade puts a
+        // little chroma back without going back to the cartoon palette.
+        saturation: { value: 1.1 },
+        contrast: { value: 1.06 },
+        // No display-space lift: ACES already opens the shadows, and lifting
+        // again turns night into grey mud.
+        lift: { value: 0.0 },
+        warm: { value: new THREE.Vector3(1.015, 1.0, 0.985) },
+        cool: { value: new THREE.Vector3(0.98, 1.0, 1.02) },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -384,10 +564,12 @@ export class AtmosphereAndPostFX {
           // takes the edge off a soft upscaled frame. 0.86 at the corners, no
           // tint, so it never reads as a filter.
           vec2 v = ( vUv - 0.5 ) * 1.34;
-          float vignette = 1.0 - smoothstep( 0.42, 1.02, length( v ) ) * 0.14;
+          float vignette = 1.0 - smoothstep( 0.42, 1.02, length( v ) ) * 0.12;
           c *= vignette;
 
-          gl_FragColor = vec4( clamp( c, 0.0, 1.0 ), texel.a );
+          // Do not clip the top of the range: ACES still has to roll the
+          // highlights off after this pass.
+          gl_FragColor = vec4( max( c, 0.0 ), texel.a );
         }`,
     });
     this.composer.addPass(this.grade);
@@ -397,11 +579,15 @@ export class AtmosphereAndPostFX {
 
     this.composer.addPass(new OutputPass());
 
+    // Grain and dither last, after tone mapping and the sRGB encode.
+    this.grain = new ShaderPass(FILM_GRAIN_SHADER);
+    this.composer.addPass(this.grain);
+
     this.composer.setSize(size.x, size.y);
     this._syncSharpenTexel();
-    // The palette is authored in display space, so the composer must not
-    // re-shape it: linear keeps the pastel rock pink instead of bleaching it.
-    this.renderer.toneMapping = THREE.LinearToneMapping;
+    // OutputPass applies the renderer's curve, so the HDR scene, bloom and
+    // grade all travel through ACES before the sRGB encode.
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
   }
 
   /** One sharpen texel, in drawing-buffer pixels, so the radius holds at any DPR. */
@@ -422,6 +608,7 @@ export class AtmosphereAndPostFX {
     if (this.bloom) this.bloom.enabled = this.composerEnabled;
     if (this.grade) this.grade.enabled = this.composerEnabled;
     if (this.sharpen) this.sharpen.enabled = this.composerEnabled;
+    if (this.grain) this.grain.enabled = this.composerEnabled;
   }
 
   /** Phase 8: how far the world is drawn; fog is clamped to hide the cut. */
@@ -464,6 +651,7 @@ export class AtmosphereAndPostFX {
     this.composer.setSize(size.x, size.y);
     if (this.bloom) this.bloom.enabled = this.composerEnabled;
     if (this.sharpen) this.sharpen.enabled = this.composerEnabled;
+    if (this.grain) this.grain.enabled = this.composerEnabled;
     if (this._spotLights) {
       for (const s of this._spotLights) s.castShadow = tier === 'HIGH';
     }
@@ -564,6 +752,7 @@ export class AtmosphereAndPostFX {
     u.rayleigh.value = lerp(a.rayleigh ?? 1.6, b.rayleigh ?? 1.6, smooth);
     u.mieCoefficient.value = lerp(a.mieCoefficient ?? 0.0035, b.mieCoefficient ?? 0.0035, smooth);
     u.mieDirectionalG.value = lerp(a.mieDirectionalG ?? 0.86, b.mieDirectionalG ?? 0.86, smooth);
+    if (u.uCloudCover) u.uCloudCover.value = lerp(a.cloudCover ?? 0.66, b.cloudCover ?? 0.66, smooth);
 
     // The scene's directional light follows it, riding along with the truck.
     // The anchor snaps to whole shadow-map texels in light space: without it a
@@ -663,7 +852,10 @@ export class AtmosphereAndPostFX {
       if (this._envRT) this._envRT.dispose();
       this._envRT = this._pmrem.fromScene(skyScene, 0.02);
       this.scene.environment = this._envRT.texture;
-      this.scene.environmentIntensity = this.night ? 0.22 : 0.5;
+      // PBR needs a real sky to reflect. The physical sky is baked into the
+      // PMREM here, and a brighter environment is what gives chrome, glass and
+      // wet paint their highlights instead of flat colour.
+      this.scene.environmentIntensity = this.night ? 0.4 : 0.95;
       this._lastEnvDir.copy(this._sunDir);
     } catch {
       // PMREM can fail on very small GPUs; the scene just keeps its last env.
@@ -849,6 +1041,18 @@ export class AtmosphereAndPostFX {
 
     // Blending every frame is cheap; the PMREM rebuild is throttled hard.
     this.applyPhase(dt);
+
+    // Grain is re-seeded from the clock, so give the shader a monotonically
+    // increasing value rather than the page-relative `now`.
+    if (this.grain) this.grain.uniforms.uTime.value += dt;
+
+    // Cloud drift: the deck is anchored in world space, so this is the wind
+    // moving it across the fog plane, a few metres a second.
+    const cloudDrift = this.sky?.material?.uniforms?.uCloudDrift;
+    if (cloudDrift) {
+      cloudDrift.value.x += dt * 0.0008;
+      cloudDrift.value.y += dt * 0.0003;
+    }
 
     // Rebuilding the PMREM cubemap is a multi-millisecond GPU job, and in eight
     // seconds the sun moves a few degrees. Rebuilding it every 2.5 s spent a

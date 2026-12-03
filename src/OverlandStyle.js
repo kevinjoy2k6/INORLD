@@ -88,16 +88,10 @@ export class OverlandStyle {
     this.onToast = onToast;
 
     if (this.renderer) {
-      // AgX needs three >= 0.162. This project pins 0.160, where the tone
-      // mapping shader chunk has no AgX branch: selecting it produces an
-      // invalid program and the whole scene fails to draw. ACES filmic is the
-      // supported wide-DR curve here, and the presets carry the look.
-      // Not ACES. The whole look is flat pastel albedo, and ACES rolls a
-      // saturated peach straight into grey-white: measured on screen, the
-      // authored sky #fad6c8 came out #e1e1e1 and sunlit sandstone #d7670a.
-      // A linear curve keeps authored colours where the palette put them, so
-      // the grade below is the only thing shaping contrast.
-      this.renderer.toneMapping = THREE.LinearToneMapping;
+      // ACES filmic: the PBR materials and physical sky carry values above 1.0,
+      // and a linear curve clips them flat. ACES rolls the highlights off and
+      // gives the scene the contrast real daylight has.
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;

@@ -135,7 +135,7 @@ export function applyStylePalette() {
  * frame. The same field is now built on the CPU at start-up and read back with
  * two texture fetches, which is free in comparison and looks identical.
  */
-function makeCloudNoiseTexture(size = 256) {
+export function makeCloudNoiseTexture(size = 256) {
   const data = new Uint8Array(size * size * 4);
   const hash = (x, y) => {
     const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
@@ -196,6 +196,10 @@ export class StyleOverhaul {
     this.vehicle = vehicle;
     this.water = water;
     this.styleDNA = styleDNA;
+    // Converted materials are cached for the life of the scene: the truck's
+    // paint, the trailer's steel and the props share material instances, and a
+    // per-traversal cache would build a duplicate set for every root.
+    this._pbrCache = new Map();
 
     this.enabled = true;
     this.fogColour = new THREE.Color(PALETTE.hazeFar);
@@ -230,7 +234,13 @@ export class StyleOverhaul {
    * Convert a subtree to matte, flat-shaded Lambert. Textures are dropped:
    * the style is flat albedo, so a bitmap map would only reintroduce noise.
    */
-  flatShade(root, { keepMaps = false, skip = [] } = {}) {
+  /**
+   * Keep authored PBR, but smooth it. Materials that are already Standard or
+   * Physical keep their roughness, metalness, maps and emissive; Lambert and
+   * toon materials are lifted to Standard with the same albedo. Custom shader
+   * materials (foliage wind, water) are left completely alone.
+   */
+  pbrShade(root, { skip = [] } = {}) {
     if (!root) return 0;
     let swapped = 0;
 
@@ -239,36 +249,59 @@ export class StyleOverhaul {
       if (skip.includes(object.name)) return;
       // Foliage must keep its own material. Their shading comes from a patched
       // onBeforeCompile shader (wind, truck shove, root-to-tip ramp, up-facing
-      // normals); swapping in a fresh Lambert here silently deletes it and the
-      // meadow goes back to hard dark spikes.
+      // normals); swapping in a fresh standard material here silently deletes
+      // it and the meadow goes back to hard dark spikes.
       if (object.name?.startsWith('Foliage_')) return;
       const materials = Array.isArray(object.material) ? object.material : [object.material];
       if (materials.some((m) => m?.userData?.windUniforms || m?.userData?.keepMaterial)) return;
 
       const apply = (material) => {
         if (!material || material.isShaderMaterial) return material;
-        if (material.userData?.flatShaded) return material;
+        if (this._pbrCache.has(material)) return this._pbrCache.get(material);
 
         // Sprites and glass keep their own blending behaviour.
         if (material.transparent && material.opacity < 0.9) return material;
 
-        const flat = new THREE.MeshLambertMaterial({
-          color: material.color ? material.color.clone() : new THREE.Color(0xffffff),
-          vertexColors: !!material.vertexColors,
-          flatShading: true,
-          transparent: material.transparent,
-          opacity: material.opacity,
-          side: material.side,
-          // Keep any texture the material already had. The tyres carry their
-          // tread and mud in a canvas map on a white base colour; dropping the
-          // map here left four brilliant white wheels on the truck.
-          map: material.map || null,
-        });
-        flat.userData.flatShaded = true;
-        flat.name = material.name;
-        material.dispose?.();
-        swapped += 1;
-        return flat;
+        let next = material;
+        if (!material.isMeshStandardMaterial && !material.isMeshPhysicalMaterial) {
+          next = new THREE.MeshStandardMaterial({
+            color: material.color ? material.color.clone() : new THREE.Color(0xffffff),
+            vertexColors: !!material.vertexColors,
+            flatShading: false,
+            transparent: material.transparent,
+            opacity: material.opacity,
+            side: material.side,
+            // The tyres carry their tread and mud in a canvas map on a white
+            // base colour; dropping the map leaves brilliant white wheels.
+            map: material.map || null,
+            emissive: material.emissive ? material.emissive.clone() : new THREE.Color(0x000000),
+            emissiveMap: material.emissiveMap || null,
+            emissiveIntensity: material.emissiveIntensity ?? 1,
+            alphaTest: material.alphaTest || 0,
+            depthWrite: material.depthWrite,
+            roughness: material.roughness ?? 0.88,
+            metalness: material.metalness ?? 0,
+            // three r160 has no scene.environmentIntensity, so the PMREM sky
+            // would otherwise pour full-strength ambient into every surface.
+            envMapIntensity: (material.metalness ?? 0) > 0.35 ? 0.8 : 0.25,
+          });
+          next.name = material.name;
+          swapped += 1;
+        } else {
+          if (material.flatShading) {
+            // Keep the same instance so every mesh sharing it follows along.
+            material.flatShading = false;
+            material.needsUpdate = true;
+          }
+          // Only touch materials that still carry three's default; an authored
+          // reflection strength is the material's own call.
+          if (material.envMapIntensity === undefined || material.envMapIntensity === 1) {
+            material.envMapIntensity = (material.metalness ?? 0) > 0.35 ? 0.8 : 0.25;
+          }
+        }
+        next.userData.pbrShaded = true;
+        this._pbrCache.set(material, next);
+        return next;
       };
 
       if (Array.isArray(object.material)) object.material = object.material.map(apply);
@@ -279,30 +312,33 @@ export class StyleOverhaul {
   }
 
   _applyMaterials() {
-    // Terrain: vertex-coloured flat ground, no detail bitmap, smooth normals so
-    // the big planes stay clean instead of faceting into triangles.
+    // Terrain: smooth vertex-coloured ground with the baked detail grain back
+    // on. Dropping the map was part of the flat-paint look; under PBR the
+    // grain keeps the ground from reading as one plastic sheet.
     const terrain = this.terrain;
     if (terrain?.material) {
-      terrain.material.map = null;
+      terrain.material.map = terrain.detailTexture || terrain.material.map;
       terrain.material.vertexColors = true;
-      terrain.material.roughness = 1;
+      terrain.material.roughness = 0.96;
       terrain.material.metalness = 0;
+      terrain.material.envMapIntensity = 0.2;
+      terrain.material.flatShading = false;
       terrain.material.needsUpdate = true;
     }
 
-    // Props, landmarks, the truck and the trailer all go matte and faceted.
+    // Props, landmarks, the truck and the trailer keep their authored PBR.
     const roots = [this.terrain?.group, this.styleDNA?.scene];
     for (const root of roots) {
-      if (root) this.flatShade(root, { skip: ['MirrorWater', 'SkyDome', 'StyleSky'] });
+      if (root) this.pbrShade(root, { skip: ['MirrorWater', 'SkyDome', 'StyleSky'] });
     }
 
     // The 64 terrain chunks each ended up with their own cloned material, which
-    // meant 64 material switches per frame and only one of them face-shaded.
-    // Collapse them onto one shared material and turn flat shading on.
+    // meant 64 material switches per frame. Collapse them onto one shared
+    // material and keep the smooth normals the terrain built.
     const chunks = this.terrain?.chunks || [];
     if (chunks.length) {
       const groundMaterial = chunks[0].material;
-      groundMaterial.flatShading = true;
+      groundMaterial.flatShading = false;
       groundMaterial.needsUpdate = true;
       for (const chunk of chunks) chunk.material = groundMaterial;
     }
@@ -342,143 +378,15 @@ export class StyleOverhaul {
   /* ---------------- sky ---------------- */
 
   /**
-   * A two-colour gradient dome with procedural cumulus, shaded into the sky
-   * itself. Clouds painted into the dome cost nothing extra to draw and cannot
-   * be sorted, depth-tested or faded out of the frame the way separate cloud
-   * geometry can: whatever the camera does, the sky shows them.
+   * The atmosphere's Sky shader is real Rayleigh/Mie scattering and was always
+   * sitting behind the painted cloud dome. Under the realistic pass it is the
+   * sky the player sees: the dome is retired, so `this.sky` stays null and the
+   * tick/sky guards simply skip it.
    */
   _buildSky() {
-    const atmosphere = this.atmosphere;
-    if (atmosphere?.sky) atmosphere.sky.visible = false;
-
-    const geometry = new THREE.SphereGeometry(1, 32, 20);
-    const material = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        horizonColour: { value: new THREE.Color(PALETTE.skyHorizon) },
-        zenithColour: { value: new THREE.Color(PALETTE.skyUpper) },
-        sunDir: { value: new THREE.Vector3(0.4, 0.6, 0.3) },
-        sunColour: { value: new THREE.Color(PALETTE.sun) },
-        cloudLit: { value: new THREE.Color(0xfff8f2) },
-        cloudShade: { value: new THREE.Color(0xd8b8b8) },
-        cloudNoise: { value: makeCloudNoiseTexture(256) },
-        uCloudCover: { value: 0.62 },
-        uTime: { value: 0 },
-      },
-      vertexShader: `
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize( position );
-          gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-        }`,
-      fragmentShader: `
-        uniform vec3 horizonColour;
-        uniform vec3 zenithColour;
-        uniform vec3 sunColour;
-        uniform vec3 sunDir;
-        uniform vec3 cloudLit;
-        uniform vec3 cloudShade;
-        uniform float uCloudCover;
-        uniform float uTime;
-        uniform sampler2D cloudNoise;
-        varying vec3 vDir;
-
-        void main() {
-          vec3 dir = normalize( vDir );
-          float h = clamp( dir.y, -1.0, 1.0 );
-          // The blue has to arrive within the top third of the frame: the camera
-          // sits on a hillside looking at the horizon, so a gradient that only
-          // turns blue overhead paints the whole sky one flat peach.
-          vec3 colour = mix( horizonColour, zenithColour, smoothstep( 0.0, 0.32, h ) );
-
-          // A thin streaked veil rather than cumulus: the reference sky is a
-          // pale wash, and heavy cloud detail competes with the rock.
-          // Warm bloom around the sun, and a slightly warmer haze band low down.
-          float sun = max( dot( dir, normalize( sunDir ) ), 0.0 );
-          // A wider, stronger glow: at 18.0 it was a dot you only saw with the
-          // sun dead centre, so golden hour had no light source in frame.
-          colour += sunColour * pow( sun, 10.0 ) * 0.42;
-          colour = mix( colour, horizonColour, smoothstep( 0.16, -0.1, h ) * 0.42 );
-
-          // Everything below the horizon is painted over by terrain, so skip
-          // the cloud maths there: it is most of the dome, and noise is not
-          // free on an integrated GPU.
-          if ( h < 0.004 ) {
-            gl_FragColor = vec4( colour, 1.0 );
-            return;
-          }
-
-          // --- cumulus -------------------------------------------------
-          // Project the view ray onto a cloud plane. Dividing by height gives
-          // the deck perspective: clouds crowd toward the horizon and open out
-          // overhead instead of hanging like wallpaper behind the ridge. The
-          // plane is clamped so the horizon does not smear into infinity.
-          vec2 uv = dir.xz / max( h, 0.045 );
-          uv = uv * 0.55 + vec2( uTime * 0.005, uTime * 0.002 );
-
-          // The noise field is a baked, tileable texture: two fetches replace
-          // what used to be six analytic octaves per pixel.
-          float mass = texture2D( cloudNoise, uv * 0.32 ).r;
-          float detail = texture2D( cloudNoise, uv * 1.15 + vec2( 0.37, 0.11 ) ).r;
-          float density = mass * 0.75 + detail * 0.45;
-          float cover = smoothstep( uCloudCover, uCloudCover + 0.09, density );
-          // Dissolve into the haze band at the horizon rather than ending on a
-          // hard cut above the ridge line.
-          cover *= smoothstep( 0.004, 0.07, h );
-          // Wispy, not billowing: the sky is a pale wash and the rock is the
-          // subject. Heavy cloud detail only competes with the mesas.
-          cover *= 0.62;
-
-          // Bright tops, cool bellies: density doubles as a height cue.
-          float lit = 0.05 + 0.95 * smoothstep( 0.16, 0.52, density );
-          vec3 cloud = mix( cloudShade, cloudLit, lit );
-          cloud += sunColour * pow( sun, 6.0 ) * 0.24;
-
-          colour = mix( colour, cloud, cover * 0.94 );
-
-          gl_FragColor = vec4( colour, 1.0 );
-        }`,
-    });
-
-    const dome = new THREE.Mesh(geometry, material);
-    dome.name = 'StyleSky';
-    dome.frustumCulled = false;
-    dome.renderOrder = -1;
-    // Advance the drift and re-centre the dome on the camera at draw time. The
-    // dome used to be positioned once in tick(), so as soon as the truck drove
-    // far enough the camera sat outside the sphere and the shader (and every
-    // cloud in it) was simply never seen. onBeforeRender runs before three
-    // builds the model-view matrix, so moving the dome here is safe and keeps
-    // the sky glued to the horizon wherever the truck goes.
-    let lastSky = performance.now();
-    const skyTarget = new THREE.Color();
-    dome.onBeforeRender = (renderer, scene, camera) => {
-      const now = performance.now();
-      const dt = Math.min(0.25, (now - lastSky) / 1000);
-      lastSky = now;
-      const u = material.uniforms;
-      u.uTime.value = now * 0.001;
-      dome.position.copy(camera.position);
-      dome.scale.setScalar(Math.max(700, camera.far * 0.92));
-      dome.updateMatrixWorld(true);
-
-      // Follow the clock. The shader's colours are its own, so a phase change
-      // has to be pushed into them here; two seconds of easing is enough that
-      // the authored 25% crossfade between phases is not doubled into a snap.
-      const phase = SKY_PHASES[atmosphere?.phaseId] || SKY_PHASES.golden;
-      const k = 1 - Math.exp(-dt * 2.2);
-      u.horizonColour.value.lerp(skyTarget.setHex(phase.horizon), k);
-      u.zenithColour.value.lerp(skyTarget.setHex(phase.zenith), k);
-      u.cloudLit.value.lerp(skyTarget.setHex(phase.cloudLit), k);
-      u.cloudShade.value.lerp(skyTarget.setHex(phase.cloudShade), k);
-      u.sunColour.value.lerp(skyTarget.setHex(phase.sun), k);
-      u.uCloudCover.value += (phase.cover - u.uCloudCover.value) * k;
-    };
-    this.scene.add(dome);
-    this.sky = dome;
-    return dome;
+    this.sky = null;
+    if (this.atmosphere?.sky) this.atmosphere.sky.visible = true;
+    return null;
   }
 
   /* ---------------- lighting & atmosphere ---------------- */
@@ -487,50 +395,13 @@ export class StyleOverhaul {
    * Reassert the look after the day/night phase system has had its say, so the
    * style survives the phase change instead of drifting back to its own colours.
    */
-  tick(blend = 0.25) {
+  tick() {
     if (!this.enabled) return;
     const atmosphere = this.atmosphere;
     if (!atmosphere) return;
-
-    const k = THREE.MathUtils.clamp(blend, 0, 1);
-
-    if (atmosphere.sun) {
-      atmosphere.sun.color.lerp(this.sunColour, k);
-      atmosphere.sun.intensity = 2.2;
-    }
-    if (atmosphere.hemisphere) {
-      atmosphere.hemisphere.color.lerp(this.skyColour, k);
-      atmosphere.hemisphere.groundColor.lerp(this.groundColour, k);
-      atmosphere.hemisphere.intensity = 1.9;
-    }
-
-    const fog = this.scene?.fog;
-    if (fog) {
-      fog.color.lerp(this.fogColour, k);
-      // 0.018 from the style sheet is dense enough to erase the 640 m world;
-      // 0.0075 keeps three readable depth planes and still buries the edges.
-      fog.density = THREE.MathUtils.lerp(fog.density, 0.0075, k);
-    }
-
-    if (this.sky) {
-      this.sky.position.copy(this.atmosphere.camera.position);
-      const scale = Math.max(700, this.atmosphere.camera.far * 0.92);
-      this.sky.scale.setScalar(scale);
-      const dir = atmosphere.sunDirection;
-      if (dir) this.sky.material.uniforms.sunDir.value.copy(dir);
-    }
-
-    // Bloom fights the matte look: keep it at a whisper.
-    if (atmosphere.bloom) {
-      atmosphere.bloom.strength = 0.12;
-      atmosphere.bloom.threshold = 1.05;
-    }
-    if (this.renderer) {
-      this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
-        this.renderer.toneMappingExposure,
-        1.45,
-        k,
-      );
-    }
+    // The phase system is the only writer of sun, ambient, fog, bloom and
+    // exposure now. This method used to pin them all to the flat-paint values
+    // right after the clock had set them, which is what made every time of day
+    // look like golden hour.
   }
 }

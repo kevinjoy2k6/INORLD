@@ -158,9 +158,9 @@ a contract.
 | `ExpeditionHUD.js` | ~990 | `ExpeditionHUD`: gear gate, CTIS cluster, drivetrain switches, expedition pill, mobile cockpit; owns the single HUD update passed by `main.js` |
 | `TrailAtlas.js` | 430 | `TrailAtlas`: rounded, heading-up local map made from north-west-shaded triangular `Path2D` facets, final route polylines, watchtower/fuel markers, an objective arrow, and the nearest place name handed back to the atlas header |
 | `GraphicsSettingsUI.js` | 574 | `GraphicsSettingsUI`: three-tab settings drawer, hardware banner, live hot-swap |
-| `StyleDNA.js` | 203 | `TOON_RAMP`, `toonifyMaterial`, `toonify`, `addInkOutline`, `StyleDNA` |
-| `StyleOverhaul.js` | 437 | `PALETTE`, `applyStylePalette`, `StyleOverhaul` |
-| `OverlandStyle.js` | 144 | `STYLE_PRESETS`, `PRESET_ORDER`, `OverlandStyle`: tone mapping, 4 lighting presets, dual-layer fog |
+| `StyleDNA.js` | 218 | `TOON_RAMP`, `toonifyMaterial`, `toonify`, `addInkOutline`, `StyleDNA` |
+| `StyleOverhaul.js` | 407 | `PALETTE`, `applyStylePalette`, `StyleOverhaul`: smooth PBR, terrain grain, water |
+| `OverlandStyle.js` | 157 | `STYLE_PRESETS`, `PRESET_ORDER`, `OverlandStyle`: ACES tone mapping, 4 lighting presets, dual-layer fog |
 | `TactileVFX.js` | 513 | `TactileVFX`: torque twist, running gear, mud coating, instanced particles |
 
 ### 3.3 `src/audio/` — layered vehicle audio
@@ -201,7 +201,7 @@ All of this is top-level in `src/main.js`; the module uses top-level `await`.
    gets `.show`, `#boot` gets `.done`.
 4. **Renderer**: `WebGLRenderer({ antialias: preset.antialias, powerPreference:
    'high-performance', stencil: false })`; `outputColorSpace = SRGB`;
-   `toneMapping = LinearToneMapping`; `shadowMap.enabled = true`;
+   `toneMapping = ACESFilmicToneMapping`; `shadowMap.enabled = true`;
    **`shadowMap.autoUpdate = false`** (shadows are requested by cadence, see §5).
 5. **Scene + camera**: background `0xa8bccd`, `Fog(40, 260)` placeholder (replaced
    later by `FogExp2` in `AtmosphereAndPostFX`); `PerspectiveCamera(58°, aspect, 0.1, 3200)`.
@@ -535,21 +535,23 @@ cores and memory. Result cached on `window.__inorldHardware`.
 
 Order of ownership for "how it looks": `QualityManager` (tier) →
 `PerformanceOptimizer` (preset) → `OverlandStyle` (tonemap/fog presets) →
-`StyleOverhaul` (palette/materials/water) → `StyleDNA` (toon shading, ink) →
+`StyleOverhaul` (palette/materials/water) → `StyleDNA` (region grading) →
 `AtmosphereAndPostFX` (sky, sun, fog, post chain).
 
 ### 8.1 Sky and environment
 
-- Sky dome is a 600-unit sphere materialised per tier segment count, scaled with
-  `min(880, max(260, camera.far * 0.86))`, re-centred on the camera each frame.
+- Sky: the 600-unit boot dome is hidden, and `AtmosphereAndPostFX` adds the
+  three.js `Sky` scattering dome (scaled 900) which `StyleOverhaul` now leaves
+  visible. Its turbidity/Rayleigh/Mie uniforms follow the day phase.
 - `AtmosphereAndPostFX` **replaces** `scene.fog` with `THREE.FogExp2` in its
   constructor. Height-based density:
   `density = baseFogDensity × fogScale(0.34) × heightFactor(1 - (camY-4)/90, clamped 0.35–1.4) × (1 - discovered×0.1)`,
   floored at `1.45 / viewDistance` so the draw-distance cut stays hidden; snow
   multiplies by 1.3.
 - Environment lighting: PMREM from a private `Sky` scene, 8 s cadence, skipped
-  while the sun direction has moved less than 0.005 rad. `environmentIntensity`
-  0.5 day / 0.22 night.
+  while the sun direction has moved less than 0.005 rad. Reflection strength is
+  applied **per material** (`envMapIntensity` 0.25 rough / 0.8 metal), because
+  three r160 predates `scene.environmentIntensity`.
 - Day cycle phases (dawn/golden/overcast/night) blend sun colour/intensity,
   hemisphere, fog, exposure and bloom strength. Campfires are point lights with
   flicker + ember billboards; `setHeadlights` adds spots and lamp faces (no beam geometry);
@@ -567,6 +569,22 @@ radius is 0.32 and phase/region strengths stay below 0.16 — a wide bloom halo
 bleeds across the faceted silhouettes the style depends on. Disabled
 entirely (`composerEnabled = false`) on LOW tiers, when `postProcessing` is false,
 in the high-refresh profile, at ladder rung ≥ 1, and in photo mode's raw mode.
+
+After `OutputPass`, `FILM_GRAIN_SHADER` adds film grain (0.012, heavier in the
+shadows, re-seeded from the clock each frame) and half an 8-bit step of dither.
+It has to sit after tone mapping and the sRGB encode: grain is a display-space
+artifact, and the dither is what stops the sky's smooth scattering ramp
+quantising into visible bands. Bright sky is deliberately kept clean.
+
+**Ground contact.** `OffroadVehicle._buildContactShadow()` adds the shade a
+shadow map cannot: the map answers whether the sun reaches a point, not how much
+of the sky the chassis blocks. A soft alpha ellipse (radial canvas gradient,
+`fog: false`, polygon offset, no depth write) is placed on the average of the
+grounded wheel contact patches, laid on the averaged ground normal and turned to
+the heading, smoothed in position and normal so it does not skate over facets and
+faded/spread as the truck leaves the ground. It is wider than the body so the
+penumbra shows beyond the tyres, and it is the one contact shadow that still
+works on LOW.
 
 ### 8.3 Water
 
@@ -586,18 +604,26 @@ and nothing is drawn.
 
 ### 8.5 Style
 
-`StyleDNA`: three-band toon ramp (`makeToonRamp(3)`) + warm rim, inverted-hull ink
-on the truck only (`thickness 1.022`, `0x1c1a20`), region palette grading per
-frame (`fog.color`, hemisphere colour, bloom strength, tone exposure).
-`StyleOverhaul`: flat albedo palette, matte materials, distance + height fog
-written as literal patches, water as a depth colour ramp.
-`OverlandStyle`: linear tone mapping, four presets
+`StyleDNA`: region palette grading per frame (`fog.color`, hemisphere colour,
+bloom strength, tone exposure). The toon ramp and ink hull are dormant — the
+truck and props keep the PBR materials they were built with.
+`StyleOverhaul`: the shared palette, `pbrShade()` (smooth Standard materials with
+their authored roughness/metalness/maps and a per-material `envMapIntensity`),
+the terrain detail grain, distance + height fog and water as a depth colour ramp.
+`OverlandStyle`: ACES filmic tone mapping, four presets
 (`GOLDEN_MEADOW`, `ALPINE_NOON`, `ALPENGLOW_SUNSET`, `STORM_CONVOY`) cycling with
-`Y`, global `wetness` / `snowLine` uniforms. Tone mapping is **`LinearToneMapping`,
-not ACES**: the palette is authored in display space and ACES turned an authored
-sky `#fad6c8` into `#e1e1e1` on screen. Lighting is deliberately high-key
-(`sunIntensity 1.35`, `hemiIntensity 1.18`) so a face turned away from the sun
-stays pale stone instead of going black.
+`Y`, global `wetness` / `snowLine` uniforms. Tone mapping is
+**`ACESFilmicToneMapping`**: PBR and the physical sky produce values above 1 and
+need a highlight roll-off. Lighting is key-dominant so shadows read
+(`sunIntensity 2.9`, `hemiIntensity 0.5` at golden hour). The visible sky is the
+physical `Sky` shader, carrying a cloud deck drawn inside that shader
+(`_installCloudDeck`: a tileable noise field in spherical coordinates, faded out
+just above the horizon, tinted from the sky's own radiance so it is white at noon
+and near-black at night; each phase owns a `cloudCover`). The deck self-shadows:
+the field is sampled a second time, offset along the sun's azimuth, so the edge a
+cell turns into the light is bright and the lee side falls into its own shade,
+bases are darker than tops, and the lift toward white scales with the sky's own
+luminance so a night deck stays dark. The painted cloud dome was retired.
 
 **The clock owns the look; a preset is a latch.** `AtmosphereAndPostFX`'s four
 phases (`dawn`, `golden`, `overcast`, `night`) carry their own sun, ambient, fog,
@@ -640,10 +666,21 @@ the frame reads centred and a soft upscaled edge is less obvious.
 (2) The fog floor is `0.6 / max(viewDistance, 240)`: at the low preset's 130 m
 draw the old `0.6 / viewDistance` was 0.0046 and turned the mesas into 85% haze
 by 200 m; the cap keeps the draw cut hidden without erasing the country. Never
-make the floor depend on draw distance again without checking LOW. The visible sky is `StyleOverhaul`'s dome, not the
-atmosphere's `Sky` shader, so the dome carries a `SKY_PHASES` palette (horizon,
-zenith, cloud lit/shade, cloud cover, sun glow) and eases to it in
-`onBeforeRender`. Water dims with the phase in `WaterSystem.update` — the authored
+make the floor depend on draw distance again without checking LOW. The visible sky is the atmosphere's `Sky` shader and its cloud
+deck, not `StyleOverhaul`'s painted dome: `SKY_PHASES` and its `onBeforeRender`
+easing are dead code kept out of the render path.
+
+**Film-like basics before stylisation.** The composer's half-float target asks for
+4× MSAA (off on `LOW`): the canvas `antialias` flag never applied to a frame drawn
+through a composer target, so every ridge, tyre and pine edge was aliased. The
+terrain bakes ambient occlusion into its vertex colours — each vertex darkened by
+how far it sits below the average of a ±2 and ±6 cell neighbourhood — because a
+heightfield has no self-shadowing and every wash bottom used to receive as much
+sky as a ridge top. It also carries a tangent-space normal map derived from a
+tileable value-noise height field (`_buildDetailNormalTexture`), which is what
+gives the ground grain under a grazing sun that an albedo map alone cannot.
+`shadowRadius` is 2 (MEDIUM) / 2.5 (HIGH) so a 4.7 cm shadow-map texel keeps the
+tyre-to-ground contact instead of blooming into a soft blob. Water dims with the phase in `WaterSystem.update` — the authored
 turquoise is a linear-space multiplier, so night needs a few percent, not a
 quarter, to stop the lake glowing.
 
@@ -1597,30 +1634,30 @@ One `AudioContext`, one bus tree (`engine`, `drivetrain`, `tyres`, `mechanical`,
 
 ## 18. Style: DNA, overhaul, overland presets
 
-- `StyleDNA` — `TOON_RAMP` (3 bands), `toonifyMaterial/toonify/addInkOutline`;
-  inks the truck only; grades fog/hemisphere/bloom/exposure toward the current
-  `regionAt()` palette each frame. `celShadeVehicle()` and
-  `celShadeProps([roots])` return the count of converted materials.
+- `StyleDNA` — `TOON_RAMP`, `toonifyMaterial/toonify/addInkOutline` remain
+  exported for reference but are no longer applied; it grades
+  fog/hemisphere/bloom/exposure toward the current `regionAt()` palette each
+  frame. `celShadeVehicle()` / `celShadeProps()` are now unused by `main.js`.
 - `StyleOverhaul` — `PALETTE`, `applyStylePalette()` (runs **before** terrain so
-  vertex colours pick it up), flat matte materials, dual-layer fog, water ramp.
-- `OverlandStyle` — linear tone mapping (ACES is wrong for this palette), four
-  presets (`GOLDEN_MEADOW`, `ALPINE_NOON`, `ALPENGLOW_SUNSET`, `STORM_CONVOY`)
-  cycled with `Y`, global `wetness`/`snowLine` uniforms for material factories.
+  vertex colours pick it up), `pbrShade()` (smooth Standard materials with a
+  per-material `envMapIntensity` because r160 has no scene-level one), terrain
+  detail grain, dual-layer fog, water ramp. The physical `Sky` stays visible;
+  the painted dome is retired.
+- `OverlandStyle` — ACES filmic tone mapping, four presets
+  (`GOLDEN_MEADOW`, `ALPINE_NOON`, `ALPENGLOW_SUNSET`, `STORM_CONVOY`) cycled
+  with `Y`, global `wetness`/`snowLine` uniforms for material factories.
   Presets **latch**; the day phases are the default and any time change clears
   the latch (see §8.5).
 - `AtmosphereAndPostFX.PHASES` — the only writer of sun/ambient/fog/exposure
-  (`applyPhase`), plus per-phase sky scattering. Retuned for linear: golden is
-  the high-key reference (`1.35` sun / `1.18` fill / `0.95` exposure), overcast
-  is ambient-dominant (`1.0` key / `1.3` fill, turbidity `16`, Rayleigh `0.5`),
-  night is a moonlit phase (sun elevation `16°`, `0.4` key, `1.3` exposure), and
-  dawn keeps a low-but-real key at `9°`.
-- `StyleOverhaul.SKY_PHASES` — the dome is the visible sky; its colours follow
-  `atmosphere.phaseId`.
+  (`applyPhase`), plus per-phase sky scattering. Retuned for ACES and a
+  key-dominant key/fill: golden `2.9` sun / `0.5` fill / `0.72` exposure,
+  overcast `1.6` / `0.95` / `0.85` (turbidity `16`, Rayleigh `0.5`), night a
+  moonlit `0.55` / `0.35` / `1.1`, dawn `2.6` / `0.55` / `0.8` at `9°`.
 - Region grading in `StyleDNA` is a **stable weight**, not a per-frame lerp: the
   phase rewrites fog/exposure every frame, so the old `dt * 0.8` nudges were
   invisible. Night weights it to `0.02` because colours mix in linear light.
 
-Order matters: palette → terrain build → materials → toon pass → atmosphere.
+Order matters: palette → terrain build → materials → atmosphere.
 
 ---
 
@@ -1783,6 +1820,10 @@ frame, so read the stats after a render or via `captureRenderStats`.
 | world sand | **sand becomes a per-world surface**: `BIOMES.sand` returns to the valley's 0.46 grip / 380 viscosity / 0.075 roll resistance, and `TerrainSystem` now builds `this.surfaces` from a new `WORLD_DEF.surfaces` override that the Dune Sea supplies (0.58 / 200 / 0.045), grassy variant included. Verified in both worlds: valley sand reads 0.46/380/0.075 with an unchanged boot (spawn −134.4, 6.10, −694.4; 9 000 trees, 900 boulders, 26 000 pebbles, 26 paths), dune sand 0.58/200/0.045, and a 4L/10 psi restart still crests the faces it crested before |
 | dune missions | **the dune sea runs its own haul**: `WORLD_DEF.missions.haul` moved the haul kit out of `MissionManager` — pickup and drop sites, zone radii, labels, toasts and completion — and the valley's `TIMBER_KIT` is the default, so the mill, the bridge and every measured milestone are unchanged. The dune sea hauls FUEL: Pan Fuel Dump (`700, 22`) to Black Rim Relay (`320, 532`), with a tank-and-drums depot and a leaning pylon that lights into a mast on the second load; the ruined river gatehouse is skipped there (`riverGate: false`). Save state is now keyed by world (`INORLD_EXPEDITION_dunes`), the HUD reads `getProgress()` so it shows `FUEL` and the real tower count (4, not 3), and both kits were driven end to end in a Node harness (valley: `LOADED 1 TIMBER BUNDLE` → `BRIDGE BUILT`; dunes: `LOADED 1 FUEL DRUM` → `RELAY LIT`), bridge and mast becoming visible on the second delivery |
 | lobby flow | **start → garage → map → play**: the single lobby card became a four-step flow in `UIManager` (`_bindFlow` / `_flowTo`, `[data-lobby-step]`, `[data-lobby-nav]`), with a `01 / 04` step header, a four-segment progress track and a short fade between steps; the PLAY step names the loaded map (`#play-map-name`) and the chosen step is persisted in `sessionStorage.INORLD_LOBBY_STEP`, so the map-card reload (the world is built at load) lands back on PLAY. Paint/accessory handlers, room codes and `_enterGame()` are untouched |
+| realistic pass | **from flat paint to a physical frame**: ACES filmic tone mapping everywhere (renderer, `OverlandStyle`, composer) with the grade/sharpen clamps lifted so HDR highlights survive to the curve; the painted cumulus dome is retired in favour of the three.js `Sky` scattering shader that was already behind it; the toon/ink pass is no longer applied, and `StyleOverhaul.pbrShade()` converts any Lambert/toon material to smooth Standard while keeping authored roughness, metalness, maps and emissive. Terrain switched to `MeshStandardMaterial` with its detail grain restored and **smooth vertex normals sampled from the heightfield** (chunk seams agree exactly), and per-material `envMapIntensity` (0.25 rough / 0.8 metal) replaces the unsupported `scene.environmentIntensity`, which had been flooding every surface with full-strength sky ambient. Phase lighting rebalanced for ACES (golden 2.9 sun / 0.5 fill / 0.72 exposure), verified in the browser with truck shadows, specular paint and terrain grain |
+| realistic pass 3 | **contact, self-shading and a photographic frame**: `OffroadVehicle` gains a contact-shadow patch (`_buildContactShadow`, tracked by `_updateContactShadow` from the averaged wheel contact points and ground normals) — a shadow map removes direct sun but not the sky the chassis blocks, so without it a slab hovering a metre over the dirt reads as floating; the patch is laid on the ground plane, turned to the heading, smoothed against the faceted terrain, faded and spread with altitude, and kept wider than the body so its penumbra is visible from a chase camera. The sky's cloud deck now self-shadows (second sampling of the field along the sun's azimuth: lit shoulder, shaded lee, darker bases, with the white lift scaled by sky luminance so a night deck stays dark). The post chain ends in `FILM_GRAIN_SHADER`: 0.012 grain weighted to the shadows plus half an 8-bit step of dither, which removes the banding in the scattering gradient. Verified in the browser at `?preset=HIGH`: no `window.__fatal`, lobby → solo expedition renders, grain pass enabled, contact patch placed under all four grounded wheels (opacity 0.62, ~0.9 m below the chassis) |
+| mobile steering | **a held turn now survives the phone.** Two writers were erasing the on-screen steering axis after it was set. `ExpeditionHUD._onOrientation` (TILT steering) overwrites `held.steerAxis` on every sensor event, so with `steeringStyle: 'tilt'` a wheel drag was replaced by the phone's tilt — usually level, i.e. zero — on the next 60 Hz event, and the wheel graphic turned while the truck went straight. Tilt is now ignored while a finger is on the wheel or an arrow pad (`_steerDirect`), and resumes on release. `applySettings()` also zeroed `held.steerAxis` on *every* settings notification; the optimiser emits one per frame-rate-governor step, which on a struggling phone is several a second, so a held turn snapped straight while the wheel stayed rotated and the player had to keep wiggling their thumb. The axis is now cleared only when the steering style actually changes. Verified at a 390–432 px touch viewport: wheel and arrows both drive `steerInput` to ±1, a governor-style `applySettings` no longer disturbs a held −0.64, a style switch still clears it, and tilt still steers (gamma −25 → −1) when nothing is held |
+| realistic pass 2 | **aliasing, occlusion, grain and clouds**: the composer's half-float target now requests 4× MSAA (0 on `LOW`) — the canvas `antialias` flag never applied to anything drawn through a composer target, so the graded frame was aliased. The terrain bakes ambient occlusion into its vertex colours (each vertex darkened by how far it sits below the mean of ±2 and ±6 cell rings, capped at 26 %, so a 4 m wash bottom loses about a fifth of its skylight) and gained `_buildDetailNormalTexture`, a tileable value-noise normal map answering the grazing-sun problem the albedo grain could not. `shadowRadius` 3/4 → 2/2.5 keeps cast shadows in contact with the ground. The physical sky got the cloud deck it was missing: `AtmosphereAndPostFX._installCloudDeck` injects a noise layer into the `Sky` fragment shader in spherical coordinates, fades it out just above the horizon (where a chase camera spends its sky), tints it from the sky's own radiance, and blends `cloudCover` per phase (dawn 0.70, golden 0.72, overcast 0.30 for a closed lid, night 0.68), fading out over the bottom 8° of the dome so the horizon keeps the scattering gradient. The custom uniforms must be declared in the GLSL by hand — a `ShaderMaterial` does not inject them, and an undeclared uniform fails the program with `useProgram: program not valid` and no sky at all. Verified in the browser: no `window.__fatal`, sky renders with the deck, truck shadow and ground grain visible at `?preset=HIGH` |
 | dune winch line | **crests with something to hook on**: `WORLD_DEF.anchors` adds seven authored posts across the open erg (`WINCH_LINE`, −720…−240), registered as `pole` anchors with the same non-colliding body as a route marker, and signed `WINCH LINE` at its east end. `WORLD_DEF.mesaFreeRegions = ['erg']` keeps `MesaField` out of the sand sea, which removes the 16 m box collider the restart study hit 15.8 m up a face (the 39 % pitch is untouched terrain and is not re-graded); the valley passes an empty set and rebuilds the same rock. A fourth fuel stop (Redwater Fuel, −560/−640) closes the 1.5 km gap at the oasis |
 | co-op world match | **a room is one world**: `host-sync` now carries `mapId`/`mapLabel`, and a joiner on the other map is told which world the host is driving, sends the room code to `sessionStorage` (`INORLD_REJOIN`), disconnects and reloads into `?map=<host>`; `main.js` rejoins the same code once the new heightfield exists. Before this, a dune-sea host and a valley joiner shared one seed, spawn point and mission state across two different terrains |
 | sand prompts | **sand says what it wants**: 1.6 s of throttle-on-sand wheelspin (maximum slip above 0.45, under 12 km/h) prompts `PRESS X TO AIR DOWN` above 16 psi and `EASE OFF AND KEEP MOMENTUM` below it, on a 15 s cooldown, naming the key that exists. Sand also stopped staining the truck: it accumulates a pale dust film (`TactileVFX.dust`, washed off by water) instead of routing through the brown mud coat |

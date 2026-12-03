@@ -41,9 +41,27 @@ function arcPath(cx, cy, r, startDeg, endDeg) {
   return `M${x1.toFixed(2)} ${y1.toFixed(2)} A${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
 }
 
+const MINIMAL_KEY = 'INORLD_HUD_MINIMAL';
+
 const PSI_MIN = 8;
 const PSI_MAX = 35;
 const PSI_SWEEP = 240; // degrees, centred on 12 o'clock
+
+/** Tick marks inside the gauge band: a long mark every 40°, a short one between. */
+function psiTicks() {
+  const marks = [];
+  for (let deg = -PSI_SWEEP / 2; deg <= PSI_SWEEP / 2; deg += 10) {
+    const major = (deg + PSI_SWEEP / 2) % 40 === 0;
+    const inner = major ? 29.5 : 31.5;
+    const rad = ((deg - 90) * Math.PI) / 180;
+    marks.push(
+      `<line x1="${(50 + inner * Math.cos(rad)).toFixed(1)}" y1="${(50 + inner * Math.sin(rad)).toFixed(1)}" ` +
+        `x2="${(50 + 34 * Math.cos(rad)).toFixed(1)}" y2="${(50 + 34 * Math.sin(rad)).toFixed(1)}" ` +
+        `stroke="rgba(244,239,230,${major ? 0.52 : 0.26})" stroke-width="${major ? 1.7 : 1}" stroke-linecap="round"/>`,
+    );
+  }
+  return marks.join('');
+}
 
 function psiToDegrees(psi) {
   const t = clamp((psi - PSI_MIN) / (PSI_MAX - PSI_MIN), 0, 1);
@@ -87,6 +105,9 @@ export class ExpeditionHUD {
     this._psiDragging = false;
     this._holdTimers = new Map();
     this._pointers = new Map();
+    // True while a finger is on the steering wheel or an arrow pad. The tilt
+    // handler must not write over a direct touch that is currently held.
+    this._steerDirect = false;
 
     this._build();
     // The atlas builds its paths on the first draw, not here: boot already has
@@ -125,7 +146,7 @@ export class ExpeditionHUD {
           <div class="xh-squad-list" data-xh-squad></div>
           <div class="xh-mission-row"><span>WATCHTOWERS</span><b data-xh-towers>0/3</b></div>
           <div class="xh-mission-row"><span data-xh-haul-label>TIMBER</span><b data-xh-timber>0/2</b></div>
-          <div class="xh-mission-row"><span data-xh-next-label>NEXT</span><b data-xh-next>—</b></div>
+          <div class="xh-mission-row xh-next-row"><span data-xh-next-label>NEXT</span><b data-xh-next>—</b></div>
           <div class="xh-bearing-row" data-xh-bearing-row hidden>
             <span class="xh-bearing-dial"><i data-xh-bearing>▲</i></span>
             <span class="xh-bearing-text"><b data-xh-heading>—</b><small>BEARING</small></span>
@@ -142,6 +163,8 @@ export class ExpeditionHUD {
 
       <!-- ================= TOP RIGHT ================= -->
       <div id="xh-topbar">
+        <button class="xh-btn xh-density" type="button" data-xh-density aria-pressed="true"
+                title="Minimal HUD — tap for the full instrument cluster">MINIMAL</button>
         <div class="xh-fps good" data-xh-fps><b>60</b><small>FPS</small></div>
         <button class="xh-preset-pill" type="button" data-cycle-preset title="Cycle graphics preset">⚙ HIGH</button>
         <button class="xh-btn" type="button" data-xh-camera title="Camera mode (C)">VISTA</button>
@@ -158,13 +181,15 @@ export class ExpeditionHUD {
               <path d="${arcPath(50, 50, 38, -120, -66.7)}" stroke="#e5a93c" stroke-width="6" fill="none" stroke-linecap="round" opacity="0.9"/>
               <path d="${arcPath(50, 50, 38, -64.7, 22.2)}" stroke="#5e8c6a" stroke-width="6" fill="none" stroke-linecap="round" opacity="0.9"/>
               <path d="${arcPath(50, 50, 38, 24.2, 120)}" stroke="#f4efe6" stroke-width="6" fill="none" stroke-linecap="round" opacity="0.55"/>
+              ${psiTicks()}
               <g class="xh-gauge-needle" data-xh-needle transform="rotate(0 50 50)">
                 <line x1="50" y1="50" x2="50" y2="19" stroke="#f4efe6" stroke-width="2.6" stroke-linecap="round"/>
                 <circle cx="50" cy="50" r="3.4" fill="#e5a93c" stroke="#161a1d" stroke-width="1.4"/>
               </g>
-              <text x="50" y="72" text-anchor="middle" fill="rgba(244,239,230,.55)" font-size="7" font-family="ui-monospace, monospace">PSI</text>
+              <text x="13" y="88" text-anchor="middle" fill="rgba(244,239,230,.5)" font-size="7" font-family="ui-monospace, monospace">${PSI_MIN}</text>
+              <text x="87" y="88" text-anchor="middle" fill="rgba(244,239,230,.5)" font-size="7" font-family="ui-monospace, monospace">${PSI_MAX}</text>
             </svg>
-            <div class="xh-gauge-readout" data-xh-psi-readout>22.0</div>
+            <div class="xh-gauge-readout"><span data-xh-psi-readout>22.0</span><small>PSI</small></div>
           </div>
           <div class="xh-tire-wrap">
             <span class="xh-label">CTIS · Tyre flotation</span>
@@ -185,7 +210,6 @@ export class ExpeditionHUD {
         <input class="xh-psi-slider" type="range" min="${PSI_MIN}" max="${PSI_MAX}" step="0.5" value="22" data-xh-psi-slider aria-label="Tyre pressure" />
         <div class="xh-psi-buttons">
           <button class="xh-btn xh-hold" type="button" data-xh-psi-hold="-1">− PSI</button>
-          <button class="xh-btn" type="button" data-xh-psi-preset="18">18 TRAIL</button>
           <button class="xh-btn xh-hold" type="button" data-xh-psi-hold="1">+ PSI</button>
         </div>
         <div class="xh-psi-presets">
@@ -225,7 +249,8 @@ export class ExpeditionHUD {
           <div class="xh-rpm">
             <svg class="xh-rpm-arc" viewBox="0 0 100 40" aria-hidden="true">
               <path d="M8 34 A40 40 0 0 1 92 34" stroke="rgba(244,239,230,.16)" stroke-width="5" fill="none" stroke-linecap="round"/>
-              <path data-xh-rpm-path d="M8 34 A40 40 0 0 1 92 34" stroke="#e5a93c" stroke-width="5" fill="none" stroke-linecap="round"
+              <path d="M84.1 13.1 A40 40 0 0 1 92 34" stroke="rgba(217,83,79,.42)" stroke-width="5" fill="none" stroke-linecap="round"/>
+              <path class="xh-rpm-path" data-xh-rpm-path d="M8 34 A40 40 0 0 1 92 34" stroke="#e5a93c" stroke-width="5" fill="none" stroke-linecap="round"
                     stroke-dasharray="126" stroke-dashoffset="126"/>
             </svg>
             <span class="xh-label"><span data-xh-rpm>780</span> RPM · <span data-xh-gear>N</span></span>
@@ -466,6 +491,17 @@ export class ExpeditionHUD {
       q('#xh-pill').classList.toggle('collapsed', this.pillCollapsed);
     });
 
+    // Minimal by default: the three numbers you drive by, and one button that
+    // brings the rest back. The choice survives a reload.
+    const densityBtn = q('[data-xh-density]');
+    this._setMinimal(this._readMinimal());
+    densityBtn.addEventListener('click', () => {
+      const minimal = !document.body.classList.contains('xh-minimal');
+      this._setMinimal(minimal);
+      try { localStorage.setItem(MINIMAL_KEY, minimal ? '1' : '0'); } catch { /* private mode */ }
+      this.toast(minimal ? 'MINIMAL HUD' : 'FULL HUD');
+    });
+
     q('[data-xh-sos]').addEventListener('click', () => {
       const active = this.vehicle.toggleHelpPing();
       this.toast(active ? 'HELP PING SENT' : 'HELP PING CLEARED');
@@ -576,6 +612,12 @@ export class ExpeditionHUD {
     /* ---- tilt steering ---- */
     this._onOrientation = (event) => {
       if (this.optimizer.settings.steeringStyle !== 'tilt') return;
+      // A finger on the wheel or an arrow pad owns steering while it is down.
+      // The orientation stream fires at the sensor rate (60 Hz on a phone), so
+      // without this it wrote the wheel's value straight back to the phone's
+      // tilt — often zero — on the very next event and the on-screen wheel did
+      // nothing at all while TILT was selected.
+      if (this._steerDirect) return;
       const gamma = clamp(event.gamma || 0, -30, 30);
       this.held.steerAxis = clamp(gamma / 25, -1, 1);
     };
@@ -590,6 +632,27 @@ export class ExpeditionHUD {
         document.body.classList.toggle('xh-photo', !!this.atmosphere.photo.active);
       }
     });
+  }
+
+  _readMinimal() {
+    try {
+      return localStorage.getItem(MINIMAL_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  }
+
+  _setMinimal(minimal) {
+    document.body.classList.toggle('xh-minimal', minimal);
+    const btn = this.root.querySelector('[data-xh-density]');
+    if (!btn) return;
+    btn.textContent = minimal ? 'MINIMAL' : 'FULL';
+    btn.classList.toggle('on', minimal);
+    btn.setAttribute('aria-pressed', String(minimal));
+    btn.setAttribute(
+      'title',
+      minimal ? 'Minimal HUD — tap for the full instrument cluster' : 'Full HUD — tap to hide the extra instruments',
+    );
   }
 
   _onClick(selector, handler) {
@@ -677,6 +740,7 @@ export class ExpeditionHUD {
     wheel.addEventListener('pointerdown', (event) => {
       if (this.optimizer.settings.steeringStyle === 'arrows') return;
       event.preventDefault();
+      this._steerDirect = true;
       pointerId = event.pointerId;
       try { wheel.setPointerCapture(pointerId); } catch { /* synthetic pointers */ }
       const rect = wheel.getBoundingClientRect();
@@ -693,6 +757,7 @@ export class ExpeditionHUD {
     const release = (event) => {
       if (pointerId === null || (event && event.pointerId !== pointerId)) return;
       pointerId = null;
+      this._steerDirect = false;
       // Self-centre like a real wheel.
       const step = () => {
         current *= 0.78;
@@ -720,6 +785,7 @@ export class ExpeditionHUD {
       const dir = button.dataset.xhArrow === 'left' ? -1 : 1;
       const press = (event) => {
         event.preventDefault();
+        this._steerDirect = true;
         this.held.left = dir < 0;
         this.held.right = dir > 0;
         this.held.steerAxis = dir;
@@ -727,6 +793,7 @@ export class ExpeditionHUD {
       };
       const release = (event) => {
         if (event) event.preventDefault();
+        this._steerDirect = false;
         this.held.left = false;
         this.held.right = false;
         this.held.steerAxis = 0;
@@ -843,9 +910,17 @@ export class ExpeditionHUD {
       this.refs.presetPill.textContent = `⚙ ${preset}`;
     }
 
-    if (settings.steeringStyle !== 'tilt') {
+    // Only drop the steering axis when the style actually changes. This used to
+    // run on every settings notification, and the optimiser emits one for each
+    // frame-rate-governor step — on a phone that is several a second, so a held
+    // turn snapped back to straight while the wheel graphic stayed rotated.
+    // The wheel only writes on pointermove, so the player had to keep wiggling
+    // their thumb for the truck to steer at all.
+    if (this._lastSteerMode !== undefined && this._lastSteerMode !== settings.steeringStyle) {
       this.held.steerAxis = 0;
+      this._steerDirect = false;
     }
+    this._lastSteerMode = settings.steeringStyle;
     if (!mobile) {
       this.held.throttleAxis = 0;
       this.held.brakeAxis = 0;
@@ -983,6 +1058,8 @@ export class ExpeditionHUD {
     const rpmPct = clamp(t.rpmPct, 0, 1);
     const arcLength = 126;
     refs.rpmPath.setAttribute('stroke-dashoffset', String(arcLength * (1 - rpmPct)));
+    // Above the redline the arc turns rust: the shift cue is the arc itself.
+    refs.rpmPath.classList.toggle('is-redline', rpmPct > 0.82);
     refs.fuel.textContent = t.fuel.toFixed(1);
     refs.burn.textContent = t.fuelLpm.toFixed(1);
     refs.fuelBar.style.width = `${clamp(t.fuelPct * 100, 0, 100).toFixed(0)}%`;

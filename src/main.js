@@ -252,8 +252,9 @@ try {
 
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-// The palette is authored in display space; see OverlandStyle for why linear.
-renderer.toneMapping = THREE.LinearToneMapping;
+// Filmic tone mapping: ACES rolls highlights off instead of clipping them, so
+// sunlit paint, snow and chrome keep their shape instead of blowing to white.
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = true;
 // The shadow map is a second submission of every caster in the scene, and the
 // sun follows the truck, so it only needs refreshing at a twentieth of a
@@ -707,11 +708,10 @@ atmosphere.setQuality(quality.settings);
 // Pull the haze back so the painterly regions stay readable at distance.
 atmosphere.fogScale = 0.34;
 
-// Style DNA: toon hard surfaces, ink the hero truck, painted cumulus, region
-// grading. The truck is cel-shaded once its material set is final.
+// Style DNA now only carries the region grading. The toon pass is retired: the
+// truck and props keep the PBR materials they were built with, so paint, glass,
+// chrome and rubber read as different surfaces under the physical sky.
 const styleDNA = new StyleDNA({ scene, camera, atmosphere, vehicle, quality });
-const toonMaterials = styleDNA.celShadeVehicle()
-  + styleDNA.celShadeProps([landmarks.group, missionManager.group]);
 
 // Mirror water with a depth-shaded shore, modelled on Tidelight Harbor.
 const waterSystem = new WaterSystem({ scene, terrain, atmosphere, quality });

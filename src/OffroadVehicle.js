@@ -366,6 +366,7 @@ export class OffroadVehicle {
     this.wheelVisuals = this.builder.wheels;
     this.paintHex = paint;
     scene.add(this.group);
+    this._contactShadow = this._buildContactShadow();
 
     this.accessories = {};
     for (const id of ACCESSORY_ORDER) this.accessories[id] = false;
@@ -1129,6 +1130,179 @@ export class OffroadVehicle {
 
   /* ================= visuals ================= */
 
+  /**
+   * The shade the truck casts on the ground immediately under itself.
+   *
+   * A shadow map answers "does the sun reach this point?" but not "how much of
+   * the sky does the chassis block?", and a vehicle is a slab hovering a metre
+   * above the dirt: the ground beneath it still looks lit without that
+   * occlusion, which is why an otherwise well-shadowed truck appears to float.
+   * A soft ellipse of alpha-darkened ground centred on the wheel contact
+   * patches supplies the missing ambient occlusion, and it is the one shadow
+   * that survives on the LOW tier where the shadow map is coarse.
+   */
+  _buildContactShadow() {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    // No hard edge anywhere: the three stops keep the falloff smooth enough
+    // that no ring shows against the gravel.
+    gradient.addColorStop(0.0, 'rgba(0,0,0,0.9)');
+    gradient.addColorStop(0.45, 'rgba(0,0,0,0.6)');
+    gradient.addColorStop(0.78, 'rgba(0,0,0,0.2)');
+    gradient.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = false;
+
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    geometry.rotateX(-Math.PI / 2);
+    const material = new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      // Fog would tint the black patch toward the haze colour, turning it into
+      // a grey disc instead of a shadow.
+      fog: false,
+      toneMapped: false,
+      // The patch sits millimetres above a faceted surface; the offset keeps it
+      // out of the depth fight without lifting it visibly off the ground.
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.renderOrder = 2;
+    mesh.frustumCulled = false;
+    this.scene.add(mesh);
+
+    return {
+      mesh,
+      material,
+      texture,
+      geometry,
+      pos: new THREE.Vector3(),
+      normal: new THREE.Vector3(0, 1, 0),
+      groundY: null,
+      placed: false,
+    };
+  }
+
+  /** Track the patch over the wheel contact points, every rendered frame. */
+  _updateContactShadow(dt) {
+    const shadow = this._contactShadow;
+    if (!shadow) return;
+    const body = this.body;
+
+    // Average the four contact patches: these are exact terrain ray hits, so
+    // the shade follows the ground under a crest instead of hanging off the
+    // chassis centre.
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    let count = 0;
+    for (let i = 0; i < 4; i += 1) {
+      if (!this.grounded[i]) continue;
+      const p = this.contactPoint[i];
+      const q = this.contactNormal[i];
+      cx += p.x;
+      cy += p.y;
+      cz += p.z;
+      nx += q.x;
+      ny += q.y;
+      nz += q.z;
+      count += 1;
+    }
+
+    if (count > 0) {
+      cx /= count;
+      cy /= count;
+      cz /= count;
+      nx /= count;
+      ny /= count;
+      nz /= count;
+      shadow.groundY = cy;
+    } else if (shadow.groundY == null) {
+      // Airborne before the first landing: project straight down from the body.
+      cx = body.position.x;
+      cy = body.position.y - 1.1;
+      cz = body.position.z;
+      nx = 0;
+      ny = 1;
+      nz = 0;
+      shadow.groundY = cy;
+    } else {
+      // Airborne: the patch keeps the height of the ground it left, so it stays
+      // on the trail instead of floating away with the truck.
+      cx = body.position.x;
+      cy = shadow.groundY;
+      cz = body.position.z;
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    }
+
+    const target = this._shadowTarget || (this._shadowTarget = new THREE.Vector3());
+    const targetNormal = this._shadowNormal || (this._shadowNormal = new THREE.Vector3());
+    target.set(cx, cy + 0.045, cz);
+    targetNormal.set(nx, ny, nz);
+    if (targetNormal.lengthSq() < 1e-6) targetNormal.set(0, 1, 0);
+    targetNormal.normalize();
+
+    if (!shadow.placed) {
+      shadow.pos.copy(target);
+      shadow.normal.copy(targetNormal);
+      shadow.placed = true;
+    } else {
+      // The terrain is faceted, so the raw contact point steps at every facet
+      // edge; smoothing keeps the patch from skating.
+      const k = 1 - Math.exp(-Math.max(dt, 0) * 14);
+      shadow.pos.lerp(target, k);
+      shadow.normal.lerp(targetNormal, k).normalize();
+    }
+
+    // Chassis centre to ground is about a metre on its wheels. As the truck
+    // leaves the surface the patch fades and spreads, the way a real shadow
+    // loses its edge with altitude.
+    const clearance = body.position.y - shadow.groundY;
+    const lift = THREE.MathUtils.clamp((clearance - 1.25) / 2.6, 0, 1);
+    shadow.material.opacity = 0.58 * (1 - lift * 0.75);
+    const spread = 1 + lift * 0.35;
+
+    // Align the oval with the heading, then lay it on the ground's own plane.
+    const forward = this._shadowForward || (this._shadowForward = new THREE.Vector3());
+    const right = this._shadowRight || (this._shadowRight = new THREE.Vector3());
+    const back = this._shadowBack || (this._shadowBack = new THREE.Vector3());
+    const basis = this._shadowBasis || (this._shadowBasis = new THREE.Matrix4());
+    forward.set(0, 0, 1).applyQuaternion(this.group.quaternion);
+    forward.addScaledVector(shadow.normal, -forward.dot(shadow.normal));
+    if (forward.lengthSq() < 1e-5) forward.set(0, 0, 1);
+    forward.normalize();
+    right.crossVectors(forward, shadow.normal).normalize();
+    // x = lateral, y = surface normal, z = -forward: a right-handed frame, or
+    // setFromRotationMatrix would decompose a reflection into a bad quaternion.
+    back.crossVectors(right, shadow.normal).normalize();
+    basis.makeBasis(right, shadow.normal, back);
+
+    shadow.mesh.position.copy(shadow.pos);
+    shadow.mesh.quaternion.setFromRotationMatrix(basis);
+    // Wider than the body on purpose: the darkest part sits under the chassis,
+    // but the soft penumbra has to show beyond the tyres or the patch is
+    // completely hidden by the truck from a chase camera and does nothing.
+    shadow.mesh.scale.set(3.2 * spread, 1, 5.6 * spread);
+  }
+
   _applyTireDeflation() {
     if (this.builder) this.builder.setTirePressure(this.psi);
   }
@@ -1169,6 +1343,8 @@ export class OffroadVehicle {
         dt,
       });
     }
+
+    this._updateContactShadow(dt);
   }
 
   /* ================= modular accessories ================= */

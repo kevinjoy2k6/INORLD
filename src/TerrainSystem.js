@@ -1397,15 +1397,18 @@ export class TerrainSystem {
     const ctx = canvas.getContext('2d');
     const random = mulberry32(this.seed ^ 0x51ed270b);
 
-    ctx.fillStyle = '#c8c8c8';
+    // Near-white base: this map multiplies the baked vertex colour, so a
+    // mid-grey field would darken every biome by a third. The grain is a
+    // whisper of variation, not a colour of its own.
+    ctx.fillStyle = '#f0f0f0';
     ctx.fillRect(0, 0, size, size);
 
     for (let i = 0; i < 5200; i += 1) {
       const x = random() * size;
       const y = random() * size;
       const r = 0.5 + random() * 1.9;
-      const shade = 150 + Math.floor(random() * 90);
-      ctx.fillStyle = `rgba(${shade},${shade - 6},${shade - 16},${0.16 + random() * 0.34})`;
+      const shade = 205 + Math.floor(random() * 45);
+      ctx.fillStyle = `rgba(${shade},${shade - 4},${shade - 10},${0.1 + random() * 0.24})`;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
@@ -1416,6 +1419,78 @@ export class TerrainSystem {
     texture.wrapT = THREE.RepeatWrapping;
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = 4;
+    return texture;
+  }
+
+  /**
+   * Tangent-space normal map for the ground's micro-relief.
+   *
+   * The grain map varies albedo but not shading, so under a grazing sun sand
+   * and gravel still read as printed paper: every pixel of the ground meets the
+   * light at exactly the same angle. This derives normals from a tileable value
+   * noise height field — the noise wraps on its own period, so the 7.5 m tile
+   * has no seam — and the standard material's derivative TBN applies them. That
+   * is what gives the surface its grain on every sun angle, for no extra draw
+   * call at all.
+   */
+  _buildDetailNormalTexture() {
+    const size = 256;
+    const hash = (x, y) => {
+      const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+      return n - Math.floor(n);
+    };
+    const wrap = (i, period) => ((i % period) + period) % period;
+    const noise = (x, y, period) => {
+      const x0 = Math.floor(x);
+      const y0 = Math.floor(y);
+      const fx = x - x0;
+      const fy = y - y0;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash(wrap(x0, period), wrap(y0, period));
+      const b = hash(wrap(x0 + 1, period), wrap(y0, period));
+      const c = hash(wrap(x0, period), wrap(y0 + 1, period));
+      const d = hash(wrap(x0 + 1, period), wrap(y0 + 1, period));
+      return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
+    };
+    // Two octaves: gravel clumps over the tight grit.
+    const height = (u, v) =>
+      noise(u * 16, v * 16, 16) * 0.68 + noise(u * 32, v * 32, 32) * 0.32;
+
+    const data = new Uint8Array(size * size * 4);
+    const e = 1 / size;
+    const slope = 1.7;
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const u = x / size;
+        const v = y / size;
+        const hl = height(u - e, v);
+        const hr = height(u + e, v);
+        const hd = height(u, v - e);
+        const hu = height(u, v + e);
+        let nx = (hl - hr) * slope;
+        let ny = (hd - hu) * slope;
+        let nz = 1;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+        const i = (y * size + x) * 4;
+        data[i] = Math.round((nx * 0.5 + 0.5) * 255);
+        data[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        data[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        data[i + 3] = 255;
+      }
+    }
+
+    const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.generateMipmaps = true;
+    texture.anisotropy = 4;
+    texture.needsUpdate = true;
     return texture;
   }
 
@@ -1517,6 +1592,42 @@ export class TerrainSystem {
       }
     }
 
+    /* ---- baked ambient occlusion ------------------------------------
+     * A heightfield has no self-shadowing, so every hollow used to read as if
+     * it were on a flat plain: the sky reached into the bottom of a wash
+     * exactly as strongly as it reached the top of the ridge, and the relief
+     * only showed up where the sun happened to graze it. Darkening each vertex
+     * by how far it sits below the average of its neighbourhood is the cheap
+     * stand-in for an AO solve, and it is baked into the vertex colour, so it
+     * costs nothing per frame. Two rings: the tight one catches the ruts and
+     * bank edges, the wide one catches creek beds and the foot of a cliff.
+     */
+    const ao = new Float32Array(VERTS * VERTS);
+    const clampIndex = (v) => (v < 0 ? 0 : v > VERTS - 1 ? VERTS - 1 : v);
+    const heightAt = (i, j) => this.heights[clampIndex(i) * VERTS + clampIndex(j)];
+    const RINGS = [
+      [2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [-2, -2], [2, -2], [-2, 2],
+      [6, 0], [-6, 0], [0, 6], [0, -6], [6, 6], [-6, -6], [6, -6], [-6, 6],
+    ];
+    for (let i = 0; i < VERTS; i += 1) {
+      for (let j = 0; j < VERTS; j += 1) {
+        const centre = this.heights[i * VERTS + j];
+        let sum = 0;
+        for (const [di, dj] of RINGS) sum += heightAt(i + di, j + dj);
+        const below = sum / RINGS.length - centre;
+        // 0.055 per metre, capped at 26 %: a 4 m wash bottom loses about a
+        // fifth of its skylight, a 1 m rut about 6 %. Capped low so the
+        // hollows get depth without the ground turning into dark blotches.
+        ao[i * VERTS + j] = Math.min(1, Math.max(1 - Math.max(0, below) * 0.055, 0.74));
+      }
+    }
+    for (let v = 0; v < VERTS * VERTS; v += 1) {
+      const k = ao[v];
+      colors[v * 3] *= k;
+      colors[v * 3 + 1] *= k;
+      colors[v * 3 + 2] *= k;
+    }
+
     const indices = new Uint32Array(SEGMENTS * SEGMENTS * 6);
     let cursor = 0;
     for (let j = 0; j < SEGMENTS; j += 1) {
@@ -1536,13 +1647,20 @@ export class TerrainSystem {
     }
 
     this.detailTexture = this._buildDetailTexture();
+    this.detailNormalTexture = this._buildDetailNormalTexture();
 
-    // Lambert, not Standard. The ground is flat-shaded, rough, and fills half
-    // the screen, so PBR's specular and Fresnel terms are pure waste per pixel;
-    // diffuse + fog is all this surface has ever shown.
-    this.material = new THREE.MeshLambertMaterial({
+    // Standard, not Lambert: the realistic pass needs a real specular response
+    // so the sky and sun shape the ground, and the detail grain keeps it from
+    // reading as a single flat albedo across half the screen. The normal map is
+    // deliberately gentle — enough to catch a grazing sun on the grit, not so
+    // much that the ground turns into a rumple strip.
+    this.material = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: this.detailTexture,
+      normalMap: this.detailNormalTexture,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.97,
+      metalness: 0,
     });
     this.material.name = 'TerrainMaterial';
 
@@ -1606,28 +1724,36 @@ export class TerrainSystem {
           }
         }
 
-        const indexed = new THREE.BufferGeometry();
-        indexed.setAttribute('position', new THREE.BufferAttribute(chunkPos, 3));
-        indexed.setAttribute('color', new THREE.BufferAttribute(chunkCol, 3));
-        indexed.setAttribute('uv', new THREE.BufferAttribute(chunkUv, 2));
-        indexed.setIndex(new THREE.BufferAttribute(chunkIndices, 1));
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(chunkPos, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(chunkCol, 3));
+        geo.setAttribute('uv', new THREE.BufferAttribute(chunkUv, 2));
+        geo.setIndex(new THREE.BufferAttribute(chunkIndices, 1));
 
-        // Every ground triangle owns its three vertices and one flat colour.
-        // Lighting and albedo now describe the same facet instead of smoothly
-        // interpolating a noisy vertex palette across the face.
-        const geo = indexed.toNonIndexed();
-        indexed.dispose();
-        const faceColors = geo.attributes.color;
-        for (let v = 0; v < faceColors.count; v += 3) {
-          const r = (faceColors.getX(v) + faceColors.getX(v + 1) + faceColors.getX(v + 2)) / 3;
-          const g = (faceColors.getY(v) + faceColors.getY(v + 1) + faceColors.getY(v + 2)) / 3;
-          const b = (faceColors.getZ(v) + faceColors.getZ(v + 1) + faceColors.getZ(v + 2)) / 3;
-          const hash = Math.sin((ci * 8191 + cj * 131071 + v) * 12.9898) * 43758.5453;
-          const tone = 0.945 + (hash - Math.floor(hash)) * 0.11;
-          for (let k = 0; k < 3; k += 1) faceColors.setXYZ(v + k, r * tone, g * tone, b * tone);
+        // Smooth normals from the shared heightfield rather than one normal per
+        // triangle. Computing them from the global grid (instead of per chunk)
+        // means the edges of neighbouring chunks agree exactly, so the 8x8 cut
+        // is invisible on a slope.
+        const normals = new Float32Array(chunkVerts * 3);
+        for (let i = 0; i < vertsPerChunk; i += 1) {
+          for (let j = 0; j < vertsPerChunk; j += 1) {
+            const gi = ci * cellsPerChunk + i;
+            const gj = cj * cellsPerChunk + j;
+            const left = this.heights[Math.max(0, gi - 1) * VERTS + gj];
+            const right = this.heights[Math.min(VERTS - 1, gi + 1) * VERTS + gj];
+            const back = this.heights[gi * VERTS + Math.max(0, gj - 1)];
+            const front = this.heights[gi * VERTS + Math.min(VERTS - 1, gj + 1)];
+            const nx = left - right;
+            const ny = 2 * ELEMENT;
+            const nz = back - front;
+            const inv = 1 / Math.hypot(nx, ny, nz);
+            const w = i * vertsPerChunk + j;
+            normals[w * 3] = nx * inv;
+            normals[w * 3 + 1] = ny * inv;
+            normals[w * 3 + 2] = nz * inv;
+          }
         }
-        faceColors.needsUpdate = true;
-        geo.computeVertexNormals();
+        geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
         geo.computeBoundingSphere();
 
         const chunk = new THREE.Mesh(geo, this.material);
