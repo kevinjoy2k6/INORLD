@@ -180,7 +180,6 @@ export class UIManager {
     this._flowSteps = Array.from(document.querySelectorAll('[data-lobby-step]'));
     this._flowIndexEl = document.getElementById('lobby-step-index');
     this._flowNameEl = document.getElementById('lobby-step-name');
-    this._flowSegs = Array.from(document.querySelectorAll('#lobby-track .lobby-track-seg'));
     this._flowBack = document.querySelector('[data-lobby-nav="back"]');
     this._flowNext = document.querySelector('[data-lobby-nav="next"]');
     if (!this._flowSteps.length) {
@@ -216,10 +215,6 @@ export class UIManager {
       this._flowIndexEl.textContent = `0${next + 1} / 0${FLOW_STEPS.length}`;
     }
     if (this._flowNameEl) this._flowNameEl.textContent = step.name;
-    this._flowSegs.forEach((seg, i) => {
-      seg.classList.toggle('is-done', i < next);
-      seg.classList.toggle('is-active', i === next);
-    });
     if (this._flowBack) this._flowBack.hidden = next === 0;
     if (this._flowNext) {
       this._flowNext.hidden = !step.next;

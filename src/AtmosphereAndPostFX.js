@@ -8,6 +8,9 @@
  *    The host owns the clock and broadcasts it, so a squad watches the same
  *    sunset (see sendTimeSync/applyTimeSync).
  *  - FogExp2 whose density grows with height and with the selected phase.
+ *  - A camera-local rain curtain during the overcast phase, paired with terrain
+ *    wetness that darkens the ground, tightens its specular response and dries
+ *    out gradually after the shower.
  *  - EffectComposer (RenderPass + bloom + grade + sharpen + OutputPass, all
  *    linear) on MEDIUM/HIGH; a plain forward pass on LOW.
  *  - Night driving: SpotLight headlights, glowing
@@ -314,6 +317,10 @@ export class AtmosphereAndPostFX {
     this._tmpColor = new THREE.Color();
     this._snowFog = new THREE.Color(0xd6e2ec);
     this.weatherMode = 'clear';
+    // Rain amount follows the phase blend; wetness follows rain, but lags it so
+    // a shower soaks in and then dries for longer than it fell.
+    this.rainAmount = 0;
+    this.wetness = 0;
     // 240 m was the whole draw of a 640 m valley. On 2 km of ground the
     // treeline has to be two or three ridges out before the haze takes it.
     this.viewDistance = 380;
@@ -340,6 +347,9 @@ export class AtmosphereAndPostFX {
     /* ---- fog + ambient ---- */
     this.scene.fog = new THREE.FogExp2(0xd9c9b0, 0.008);
     this.scene.background = null; // the Sky shader is the background now
+
+    /* ---- rain ---------------------------------------------------- */
+    this._buildRain();
 
     /* ---- post ---------------------------------------------------- */
     this.composer = null;
@@ -505,6 +515,101 @@ export class AtmosphereAndPostFX {
       );
     material.needsUpdate = true;
     material.userData.cloudsInstalled = true;
+  }
+
+  /* ================================================================== *
+   *  rain
+   * ================================================================== */
+
+  /**
+   * A camera-local curtain of rain streaks.
+   *
+   * The overcast phase has been called rain since the phases were written, but
+   * nothing fell: the ground stayed dry and the air stayed clear under its grey
+   * lid. A single LineSegments draw carries the whole shower, in a box that
+   * follows the camera. Drops are world-space so they do not stick to the lens;
+   * they wrap around the camera volume and reset below it.
+   */
+  _buildRain() {
+    const count = 1800;
+    const positions = new Float32Array(count * 6);
+    const speeds = new Float32Array(count);
+    const cam = this.camera.position;
+    for (let i = 0; i < count; i += 1) {
+      const x = cam.x + (Math.random() * 2 - 1) * 32;
+      const y = cam.y + Math.random() * 26 - 2;
+      const z = cam.z + (Math.random() * 2 - 1) * 32;
+      const p = i * 6;
+      positions[p] = x;
+      positions[p + 1] = y;
+      positions[p + 2] = z;
+      positions[p + 3] = x + 0.08;
+      positions[p + 4] = y - 0.62;
+      positions[p + 5] = z - 0.03;
+      speeds[i] = 18 + Math.random() * 9;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const material = new THREE.LineBasicMaterial({
+      color: 0xd7e4ef,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: true,
+    });
+    const mesh = new THREE.LineSegments(geometry, material);
+    mesh.name = 'RainCurtain';
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.renderOrder = 12;
+    this.scene.add(mesh);
+
+    this.rain = { count, positions, speeds, geometry, material, mesh };
+  }
+
+  /** Move the shower and size it to the current rain amount. */
+  _updateRain(dt, amount) {
+    const rain = this.rain;
+    if (!rain) return;
+    rain.mesh.visible = amount > 0.015;
+    if (!rain.mesh.visible) return;
+
+    const { positions, speeds } = rain;
+    const cam = this.camera.position;
+    const half = 32;
+    const bottom = cam.y - 16;
+    const windX = 2.4;
+    const windZ = -0.9;
+
+    for (let i = 0; i < rain.count; i += 1) {
+      const p = i * 6;
+      let x = positions[p] + windX * dt;
+      let y = positions[p + 1] - speeds[i] * dt;
+      let z = positions[p + 2] + windZ * dt;
+
+      // Wrap horizontally around the camera. The box is only 64 m across, so a
+      // 70 km/h truck would otherwise outrun its own shower in half a second.
+      if (x > cam.x + half) x -= half * 2;
+      else if (x < cam.x - half) x += half * 2;
+      if (z > cam.z + half) z -= half * 2;
+      else if (z < cam.z - half) z += half * 2;
+      if (y < bottom) {
+        y = cam.y + 10 + Math.random() * 12;
+        x = cam.x + (Math.random() * 2 - 1) * half;
+        z = cam.z + (Math.random() * 2 - 1) * half;
+      }
+
+      positions[p] = x;
+      positions[p + 1] = y;
+      positions[p + 2] = z;
+      positions[p + 3] = x + windX * 0.03;
+      positions[p + 4] = y - 0.62;
+      positions[p + 5] = z + windZ * 0.03;
+    }
+
+    rain.material.opacity = 0.1 + amount * 0.28;
+    rain.geometry.attributes.position.needsUpdate = true;
   }
 
   /* ================================================================== *
@@ -877,6 +982,7 @@ export class AtmosphereAndPostFX {
     this.night = smooth > 0.5 ? b.night : a.night;
     this.phaseLabel = smooth > 0.5 ? b.label : a.label;
     this.phaseId = smooth > 0.5 ? b.id : a.id;
+    this.rainAmount = lerp(a.weather === 'rain' ? 1 : 0, b.weather === 'rain' ? 1 : 0, smooth);
 
     if (this.night && !this._wasNight) this.setHeadlights(true);
     if (!this.night && this._wasNight) this.setHeadlights(false);
@@ -1126,6 +1232,15 @@ export class AtmosphereAndPostFX {
         this.applyPhase(dt, true);
       }
     }
+
+    // Rain wets the terrain while it falls and dries for much longer after it
+    // stops. The visual surface is separate from the physics table, so this
+    // changes how the ground looks without changing how it drives.
+    const rainTarget = this.weatherMode === 'snow' ? 0 : this.rainAmount;
+    const wetRate = rainTarget > this.wetness ? 1 / 8 : 1 / 75;
+    this.wetness += (rainTarget - this.wetness) * Math.min(1, dt * wetRate);
+    this.terrain?.setWetness?.(this.wetness);
+    this._updateRain(dt, rainTarget);
 
     // Height-based exponential fog: thin air up high, soup in the valley.
     const camY = this.camera.position.y;

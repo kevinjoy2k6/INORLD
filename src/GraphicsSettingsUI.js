@@ -1,9 +1,9 @@
 /* ============================================================================
  * GraphicsSettingsUI — the INORLD settings drawer.
  *
- *   Three tabs (Graphics & Performance / Controls & Mobile UI / Audio &
- *   Atmosphere), a live hardware telemetry banner, one-click presets, and a
- *   granular control for every knob the PerformanceOptimizer can hot-swap.
+ *   Three tabs (Graphics / Controls / Audio), a live hardware telemetry banner,
+ *   one-click presets, and a granular control for every knob the
+ *   PerformanceOptimizer can hot-swap.
  *   Every change is applied instantly and persisted to INORLD_SETTINGS.
  *
  * It is opened from the top-right gear, the ESC key (wired in main.js), the
@@ -13,9 +13,9 @@
 import { PRESETS, PRESET_ORDER, SHADOW_MODES, MUD_MODES } from './PerformanceOptimizer.js';
 
 const TABS = [
-  { id: 'graphics', label: 'Graphics & Performance', short: 'Graphics' },
-  { id: 'controls', label: 'Controls & Mobile UI', short: 'Controls' },
-  { id: 'audio', label: 'Audio & Atmosphere', short: 'Audio' },
+  { id: 'graphics', label: 'Graphics', short: 'Graphics' },
+  { id: 'controls', label: 'Controls', short: 'Controls' },
+  { id: 'audio', label: 'Audio', short: 'Audio' },
 ];
 
 const TIME_OPTIONS = [
@@ -62,7 +62,7 @@ export class GraphicsSettingsUI {
     root.innerHTML = `
       <div class="xh-modal" role="dialog" aria-modal="true" aria-label="INORLD settings">
         <div class="xh-modal-head">
-          <div class="xh-modal-title">INORLD — Settings</div>
+          <div class="xh-modal-title">Settings</div>
           <button class="xh-close" type="button" data-xh-close aria-label="Close settings">✕</button>
         </div>
         <div class="xh-tabs">
@@ -136,7 +136,7 @@ export class GraphicsSettingsUI {
 
         <div class="xh-section">
           <div class="xh-section-title">World detail</div>
-          <div class="xh-row">
+          <div class="xh-row xh-row-wide">
             <span>Shadow quality</span>
             <div class="xh-seg" data-xh-shadows>
               ${Object.keys(SHADOW_MODES).map((key) => `<button type="button" data-xh-shadow="${key}">${SHADOW_MODES[key].label}</button>`).join('')}
@@ -430,7 +430,7 @@ export class GraphicsSettingsUI {
     const footer = document.querySelector('#lobby .lobby-footer');
     if (footer && !document.querySelector('.xh-lobby-row')) {
       const row = el('div', 'xh-lobby-row');
-      const button = el('button', 'xh-btn', '⚙ Settings &amp; Performance');
+      const button = el('button', 'xh-btn', '⚙ Settings');
       button.type = 'button';
       button.setAttribute('data-open-settings', '');
       row.appendChild(button);

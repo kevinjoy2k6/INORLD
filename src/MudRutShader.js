@@ -5,11 +5,13 @@ import * as THREE from 'three';
  *
  * HIGH / MEDIUM
  *   A single top-down render target covers the whole map. Every frame each
- *   grounded tyre stamps a soft blob whose intensity is proportional to that
- *   wheel's current sinkage, using max-blending so ruts accumulate but never
- *   saturate. The terrain material samples that map in the vertex shader to
- *   displace geometry downward, and in the fragment shader to darken wet mud
- *   and compress snow.
+ *   grounded tyre stamps a soft contact dish plus the low soil lip pushed up
+ *   around it, using max-blending so ruts accumulate but never saturate. The
+ *   terrain material samples that map in the vertex shader to sink the tread
+ *   and raise the displaced soil, and in the fragment shader to shade the
+ *   soft ground (dark packed floor, dry turned lip, damp sheen). One map, one
+ *   stamp pass and a handful of shader samples: no CPU mesh writes and no
+ *   extra draw calls.
  *
  * LOW
  *   No render target and no shader work: quads are laid along each tyre's path
@@ -18,29 +20,38 @@ import * as THREE from 'three';
  */
 
 const MAX_STAMP_DEPTH = 0.34;
+// Footprint of one contact stamp, in metres. Wider than the tread on purpose:
+// soft ground does not fail only under the tyre, the shoulder around it gives
+// way too. The map resolves one texel per metre, so a bare 0.4 m tread would be
+// sub-pixel and never show up at all.
+const STAMP_WIDTH_PER_TIRE = 6.0;
+const STAMP_LENGTH = 3.2;
 
 const STAMP_VERTEX = /* glsl */ `
   varying vec2 vUv;
-  varying float vDepth;
   void main() {
     vUv = uv;
-    vDepth = clamp(sink / maxDepth, 0.0, 1.0);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
 
 const STAMP_FRAGMENT = /* glsl */ `
   varying vec2 vUv;
-  varying float vDepth;
-  uniform vec3 uChannel;
+  uniform vec4 uChannel;
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
-    float falloff = smoothstep(1.0, 0.18, r);
-    if (falloff <= 0.001) discard;
+    // The tread presses a shallow, round-bottomed dish: full depth under the
+    // tyre, easing out over a soft shoulder instead of ending on a rim.
+    float dish = 1.0 - smoothstep(0.18, 1.0, r);
+    // Soil is not lost, it is pushed aside. A low ring just outside the tread
+    // gives the ground somewhere to go, which is what makes a rut read as
+    // deformed earth rather than a painted stain.
+    float lip = smoothstep(0.5, 0.7, r) * (1.0 - smoothstep(0.78, 1.0, r));
+    if (dish <= 0.001 && lip <= 0.001) discard;
     // uChannel already carries the depth; multiplying by vDepth again would
-    // square it into invisibility.
-    gl_FragColor = vec4(uChannel * falloff, falloff);
+    // square it into invisibility. Alpha is the lip height, not coverage.
+    gl_FragColor = vec4(uChannel.rgb * dish, uChannel.w * lip);
   }
 `;
 
@@ -190,6 +201,9 @@ export class RutSystem {
       uRutSize: { value: this.mapSize },
       uRutDepth: { value: MAX_STAMP_DEPTH },
       uRutEnabled: { value: 0 },
+      // How far the displaced soil is allowed to rise, as a fraction of the
+      // rut depth. Small: a lip, not a berm.
+      uRutLip: { value: 0.3 },
     };
 
     this._patchTerrainMaterial();
@@ -212,6 +226,7 @@ export class RutSystem {
       shader.uniforms.uRutSize = this.uniforms.uRutSize;
       shader.uniforms.uRutDepth = this.uniforms.uRutDepth;
       shader.uniforms.uRutEnabled = this.uniforms.uRutEnabled;
+      shader.uniforms.uRutLip = this.uniforms.uRutLip;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -222,7 +237,8 @@ export class RutSystem {
            uniform vec2 uRutOrigin;
            uniform float uRutSize;
            uniform float uRutDepth;
-           uniform float uRutEnabled;`,
+           uniform float uRutEnabled;
+           uniform float uRutLip;`,
         )
         .replace(
           '#include <begin_vertex>',
@@ -234,7 +250,11 @@ export class RutSystem {
            vec4 rutSample = texture2D(uRutMap, rutUv);
            float rutMask = step(0.0, rutUv.x) * step(rutUv.x, 1.0)
                          * step(0.0, rutUv.y) * step(rutUv.y, 1.0);
-           transformed.y -= rutSample.r * uRutDepth * rutMask * uRutEnabled;`,
+           // Soft deformation: the tread sinks, the displaced soil beside it
+           // rises, and both fade out with the same smooth mask.
+           float rutSink = rutSample.r * uRutDepth * rutMask * uRutEnabled;
+           float rutRise = rutSample.a * uRutDepth * uRutLip * rutMask * uRutEnabled;
+           transformed.y += rutRise - rutSink;`,
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -245,7 +265,8 @@ export class RutSystem {
            uniform sampler2D uRutMap;
            uniform vec2 uRutOrigin;
            uniform float uRutSize;
-           uniform float uRutEnabled;`,
+           uniform float uRutEnabled;
+           uniform float uRutLip;`,
         )
         .replace(
           '#include <color_fragment>',
@@ -254,8 +275,10 @@ export class RutSystem {
              vec2 rutUvF = (vRutWorld.xz - uRutOrigin) / uRutSize;
              rutUvF.y = 1.0 - rutUvF.y;
              vec4 rut = texture2D(uRutMap, rutUvF);
-             // Mud and dirt go dark and glossy where the tyres have been.
-             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.15, 0.12, 0.09), clamp(rut.r * 3.4, 0.0, 1.0));
+             // The packed floor goes dark; the freshly turned lip is lighter,
+             // drier soil heaped beside the tread.
+             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.24, 0.2, 0.16), clamp(rut.r * 3.4, 0.0, 1.0));
+             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.16 + 0.03, clamp(rut.a * 2.2, 0.0, 1.0));
              // Snow is compacted rather than darkened.
              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.08 + 0.03, rut.b);
            }`,
@@ -267,15 +290,35 @@ export class RutSystem {
              vec2 rutUvN = (vRutWorld.xz - uRutOrigin) / uRutSize;
              rutUvN.y = 1.0 - rutUvN.y;
              float rutE = 0.0016;
-             float hx = texture2D(uRutMap, rutUvN + vec2(rutE, 0.0)).r
-                      - texture2D(uRutMap, rutUvN - vec2(rutE, 0.0)).r;
-             float hz = texture2D(uRutMap, rutUvN + vec2(0.0, rutE)).r
-                      - texture2D(uRutMap, rutUvN - vec2(0.0, rutE)).r;
-             float rutH = texture2D(uRutMap, rutUvN).r;
+             vec4 l = texture2D(uRutMap, rutUvN - vec2(rutE, 0.0));
+             vec4 rgt = texture2D(uRutMap, rutUvN + vec2(rutE, 0.0));
+             vec4 d = texture2D(uRutMap, rutUvN - vec2(0.0, rutE));
+             vec4 u = texture2D(uRutMap, rutUvN + vec2(0.0, rutE));
+             // The same combined height the vertex shader displaces: the dish
+             // is negative, the pushed-up lip positive.
+             float hL = l.a * uRutLip - l.r;
+             float hR = rgt.a * uRutLip - rgt.r;
+             float hD = d.a * uRutLip - d.r;
+             float hU = u.a * uRutLip - u.r;
+             float hx = hR - hL;
+             float hz = hU - hD;
+             float rutH = max(max(rgt.r, l.r), max(u.a, d.a) * 0.6);
              // A shallow wall: the rut is 0.3 m deep over ~0.4 m, not a cliff.
              vec3 tilted = normalize(vec3(-hx * 1.1, 1.0, -hz * 1.1));
              vec3 tiltedView = normalize((viewMatrix * vec4(tilted, 0.0)).xyz);
              normal = normalize(mix(normal, tiltedView, clamp(rutH * 0.55, 0.0, 0.45)));
+           }`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           if (uRutEnabled > 0.5) {
+             // Soft, recently worked soil holds a little water and catches a
+             // broader highlight than the packed crust around it.
+             vec2 rutUvR = (vRutWorld.xz - uRutOrigin) / uRutSize;
+             rutUvR.y = 1.0 - rutUvR.y;
+             float wetRut = texture2D(uRutMap, rutUvR).r;
+             roughnessFactor = mix(roughnessFactor, 0.42, clamp(wetRut * 2.2, 0.0, 0.55));
            }`,
         );
     };
@@ -377,12 +420,10 @@ export class RutSystem {
     const geometry = new THREE.PlaneGeometry(1, 1);
     this.stamps = [0, 1, 2, 3].map(() => {
       const material = new THREE.ShaderMaterial({
-        vertexShader: `uniform float sink; uniform float maxDepth; ${STAMP_VERTEX}`,
-        fragmentShader: `${STAMP_FRAGMENT}`,
+        vertexShader: STAMP_VERTEX,
+        fragmentShader: STAMP_FRAGMENT,
         uniforms: {
-          sink: { value: 0 },
-          maxDepth: { value: MAX_STAMP_DEPTH },
-          uChannel: { value: new THREE.Vector3(0, 0, 0) },
+          uChannel: { value: new THREE.Vector4(0, 0, 0, 0) },
         },
         transparent: true,
         depthTest: false,
@@ -500,10 +541,10 @@ export class RutSystem {
       const stamp = this.stamps[i];
       stamp.position.set(ground.x, ground.y + 0.02, ground.z);
       stamp.rotation.y = yaw;
-      // Wider than the contact patch: a rut is the tread plus the wall it pushes
-      // up, and at this map resolution a bare 0.4 m footprint is sub-pixel.
-      stamp.scale.set((vehicle.tireWidth || 0.4) * 2.8, 1.7, 1);
-      stamp.material.uniforms.sink.value = sink;
+      // Wider than the contact patch: a rut is the tread plus the soft ground
+      // that gives way beside it, and at this map resolution a bare 0.4 m
+      // footprint is sub-pixel.
+      stamp.scale.set((vehicle.tireWidth || 0.4) * STAMP_WIDTH_PER_TIRE, STAMP_LENGTH, 1);
       stamp.material.uniforms.uChannel.value.copy(channel);
 
       this._scissorToStamp(stamp, sink);
@@ -523,17 +564,19 @@ export class RutSystem {
     // Square root: a couple of centimetres on hardpack still leaves a readable
     // track, without mud ever reaching full black.
     const depth = Math.min(1, Math.sqrt(Math.max(0, sink) / MAX_STAMP_DEPTH));
+    // The lip is the displaced-soil half of the deformation. Wet, loose ground
+    // throws a real shoulder; hardpack only scuffs, and snow compacts in place.
     switch (key) {
       case 'mud':
-        return this._channel.set(depth, 1, 0);
+        return this._channel.set(depth, 1, 0, depth * 0.85);
       case 'snow':
-        return this._channel.set(depth * 0.8, 0, 1);
+        return this._channel.set(depth * 0.8, 0, 1, depth * 0.3);
       case 'sand':
-        return this._channel.set(depth * 0.7, 0.35, 0);
+        return this._channel.set(depth * 0.7, 0.35, 0, depth * 0.65);
       case 'water':
-        return this._channel.set(depth * 0.6, 0.8, 0);
+        return this._channel.set(depth * 0.6, 0.8, 0, depth * 0.7);
       default:
-        return depth > 0.02 ? this._channel.set(depth * 0.8, 0.12, 0) : null;
+        return depth > 0.02 ? this._channel.set(depth * 0.8, 0.12, 0, depth * 0.25) : null;
     }
   }
 
@@ -605,7 +648,8 @@ export class RutSystem {
       Math.round(ground.x * 100) / 100,
       Math.round(ground.z * 100) / 100,
       Math.round(sink * 1000) / 1000,
-      Math.round((this.vehicle?.tireWidth || 0.4) * 140) / 100,
+      // Full stamp width, so a teammate's ground gives way the same amount.
+      Math.round((this.vehicle?.tireWidth || 0.4) * STAMP_WIDTH_PER_TIRE * 100) / 100,
       Math.round(yaw * 100) / 100,
       RUT_KEYS.indexOf(key) < 0 ? 0 : RUT_KEYS.indexOf(key),
     ]);
@@ -647,11 +691,10 @@ export class RutSystem {
         const y = terrain.getHeightAt(x, z);
         stamp.position.set(x, y + 0.02, z);
         stamp.rotation.y = yaw || 0;
-        stamp.scale.set(radius * 2, 1.7, 1);
-        stamp.material.uniforms.sink.value = depth;
+        stamp.scale.set(radius, STAMP_LENGTH, 1);
         stamp.material.uniforms.uChannel.value.copy(
           this._channelFor(RUT_KEYS[keyIndex] || 'hardpack', depth) ||
-            this._channel.set(0.2, 0.1, 0),
+            this._channel.set(0.2, 0.1, 0, 0.05),
         );
         this._scissorToStamp(stamp, depth);
         renderer.render(this.stampScene, this.stampCamera);
@@ -694,8 +737,8 @@ export class RutSystem {
   }
 }
 
-// A reusable scratch vector for the stamp channel.
-RutSystem.prototype._channel = new THREE.Vector3();
+// A reusable scratch vector for the stamp channel (rgb = floor, a = lip).
+RutSystem.prototype._channel = new THREE.Vector4();
 
 // Biome keys travel over the wire as small numbers, not strings.
 const RUT_KEYS = ['hardpack', 'mud', 'snow', 'sand', 'water'];

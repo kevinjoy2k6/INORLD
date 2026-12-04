@@ -1071,10 +1071,8 @@ body.xh-steer-arrows .xh-wheel {
   z-index: 90;
   display: grid;
   place-items: center;
-  padding: 12px;
-  background: rgba(6, 9, 11, 0.58);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  padding: 16px;
+  background: rgba(4, 7, 9, 0.72);
   font-family: var(--xh-font);
   color: var(--xh-cream);
 }
@@ -1084,14 +1082,14 @@ body.xh-steer-arrows .xh-wheel {
 }
 
 .xh-modal {
-  width: min(760px, 96vw);
-  max-height: min(88vh, 780px);
+  width: min(680px, 96vw);
+  max-height: min(92vh, 820px);
   display: flex;
   flex-direction: column;
-  background: rgba(20, 24, 27, 0.94);
-  border: 1px solid var(--xh-line);
-  border-radius: 18px;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  background: #11161a;
+  border: 1px solid rgba(244, 239, 230, 0.16);
+  border-radius: 10px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.52);
   overflow: hidden;
 }
 
@@ -1099,15 +1097,15 @@ body.xh-steer-arrows .xh-wheel {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px 16px 10px;
+  padding: 12px 14px 8px;
 }
 
 .xh-modal-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--xh-amber);
+  color: var(--xh-cream);
   flex: 1 1 auto;
 }
 
@@ -1115,9 +1113,9 @@ body.xh-steer-arrows .xh-wheel {
   background: none;
   border: 1px solid var(--xh-line);
   color: var(--xh-cream);
-  border-radius: 8px;
-  width: 30px;
-  height: 30px;
+  border-radius: 6px;
+  width: 28px;
+  height: 28px;
   cursor: pointer;
   font-size: 15px;
   line-height: 1;
@@ -1125,8 +1123,8 @@ body.xh-steer-arrows .xh-wheel {
 
 .xh-tabs {
   display: flex;
-  gap: 4px;
-  padding: 0 16px;
+  gap: 2px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--xh-line);
   overflow-x: auto;
   scrollbar-width: none;
@@ -1137,6 +1135,11 @@ body.xh-steer-arrows .xh-wheel {
 }
 
 .xh-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: rgba(244, 239, 230, 0.22) transparent;
 }
@@ -1157,9 +1160,9 @@ body.xh-steer-arrows .xh-wheel {
   color: var(--xh-cream-dim);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  padding: 10px 8px;
+  padding: 9px 10px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1176,16 +1179,17 @@ body.xh-steer-arrows .xh-wheel {
 /* ---- collapsible advanced blocks: the calm default, the full toolbox behind
    one tap. Native <details> keeps keyboard and screen-reader behaviour free. */
 .xh-adv {
-  margin-top: 10px;
-  border-top: 1px dashed rgba(244, 239, 230, 0.14);
-  padding-top: 4px;
+  position: relative;
+  margin-top: 2px;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .xh-adv > summary {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 9px 2px;
+  padding: 6px 0;
   cursor: pointer;
   list-style: none;
   color: rgba(244, 239, 230, 0.72);
@@ -1204,10 +1208,6 @@ body.xh-steer-arrows .xh-wheel {
   transition: transform 160ms ease;
 }
 
-.xh-adv {
-  position: relative;
-}
-
 .xh-adv[open] > summary::after {
   transform: rotate(180deg);
 }
@@ -1218,13 +1218,13 @@ body.xh-steer-arrows .xh-wheel {
 
 .xh-adv-title {
   font-size: 10px;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--xh-amber);
+  color: var(--xh-cream-dim);
 }
 
 .xh-adv-note {
-  font-size: 10.5px;
+  font-size: 9.5px;
   letter-spacing: 0.02em;
   color: rgba(244, 239, 230, 0.5);
 }
@@ -1236,21 +1236,12 @@ body.xh-steer-arrows .xh-wheel {
 @media (max-width: 640px) {
   .xh-tab-long { display: none; }
   .xh-tab-short { display: inline; }
-  .xh-tab { font-size: 10px; padding: 10px 10px; }
-}
-
-.xh-pages {
-  overflow-y: auto;
-  padding: 14px 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .xh-page {
   display: none;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .xh-page.on {
@@ -1261,9 +1252,9 @@ body.xh-steer-arrows .xh-wheel {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(78px, 1fr));
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(244, 239, 230, 0.05);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: transparent;
   border: 1px solid var(--xh-line);
 }
 
@@ -1275,7 +1266,7 @@ body.xh-steer-arrows .xh-wheel {
 
 .xh-metric b {
   font-family: var(--xh-mono);
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 800;
 }
 
@@ -1288,7 +1279,7 @@ body.xh-steer-arrows .xh-wheel {
 
 .xh-gpu {
   grid-column: 1 / -1;
-  font-size: 9px;
+  font-size: 8px;
   color: var(--xh-cream-dim);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1312,27 +1303,33 @@ body.xh-steer-arrows .xh-wheel {
 .xh-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--xh-line);
-  background: rgba(244, 239, 230, 0.03);
+  gap: 6px;
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--xh-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.xh-section:last-child {
+  padding-bottom: 2px;
+  border-bottom: 0;
 }
 
 .xh-section-title {
   font-size: 9px;
   font-weight: 800;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--xh-amber);
+  color: var(--xh-cream-dim);
 }
 
 .xh-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  font-size: 11px;
+  gap: 10px;
+  font-size: 10.5px;
 }
 
 .xh-row-label {
@@ -1343,14 +1340,26 @@ body.xh-steer-arrows .xh-wheel {
 }
 
 .xh-row-hint {
-  font-size: 9px;
+  font-size: 8.5px;
   color: rgba(244, 239, 230, 0.42);
+}
+
+/* Put an over-wide segmented control on its own left-aligned line instead of
+   letting it wrap under the label as a ragged right-aligned orphan. */
+.xh-row-wide {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.xh-row-wide .xh-seg {
+  width: 100%;
+  justify-content: flex-start;
 }
 
 .xh-slider {
   -webkit-appearance: none;
   appearance: none;
-  width: 148px;
+  width: 140px;
   height: 22px;
   background: transparent;
   cursor: pointer;
@@ -1389,8 +1398,8 @@ body.xh-steer-arrows .xh-wheel {
 
 .xh-slider-val {
   font-family: var(--xh-mono);
-  font-size: 10px;
-  min-width: 52px;
+  font-size: 9px;
+  min-width: 46px;
   text-align: right;
   color: var(--xh-cream);
 }
@@ -1404,12 +1413,12 @@ body.xh-steer-arrows .xh-wheel {
 
 .xh-seg button {
   font-family: var(--xh-font);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 6px 8px;
-  border-radius: 8px;
+  padding: 5px 7px;
+  border-radius: 4px;
   border: 1px solid var(--xh-line);
   background: rgba(244, 239, 230, 0.05);
   color: var(--xh-cream-dim);
@@ -1427,18 +1436,25 @@ body.xh-steer-arrows .xh-wheel {
   color: var(--xh-cream);
 }
 
+.xh-modal .xh-btn {
+  padding: 6px 9px;
+  border-radius: 5px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+
 .xh-modal-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 16px 14px;
+  gap: 6px;
+  padding: 8px 14px 12px;
   border-top: 1px solid var(--xh-line);
   flex-wrap: wrap;
 }
 
 .xh-foot-note {
   flex: 1 1 auto;
-  font-size: 9px;
+  font-size: 8.5px;
   color: rgba(244, 239, 230, 0.42);
 }
 
@@ -1446,7 +1462,17 @@ body.xh-steer-arrows .xh-wheel {
 .xh-lobby-row {
   display: flex;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--xh-line);
+}
+
+.xh-lobby-row .xh-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
 }
 
 /* ============================ RESPONSIVE ============================ */
@@ -1923,4 +1949,25 @@ body.photo-active #xh-touch {
 
 @media (prefers-reduced-motion: reduce) {
   .xh-refused { animation: none; }
+}
+
+/* Keep the phone layout after the component rules it overrides. */
+@media (max-width: 640px) {
+  .xh-modal {
+    max-height: 94vh;
+  }
+
+  .xh-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .xh-seg {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .xh-slider {
+    width: 120px;
+  }
 }

@@ -357,6 +357,9 @@ export class TerrainSystem {
     this.elementSize = ELEMENT;
     this.waterLevel = WATER_LEVEL;
     this.halfSize = SIZE / 2;
+    // 0 = dry, 1 = fully soaked. Driven by the weather in Atmosphere, this is
+    // visual only: the physics surface table keeps its authored grip.
+    this.wetness = 0;
 
     this.heights = new Float32Array(VERTS * VERTS);
     // 255 = "let the normal classifier decide". The proving ground writes its
@@ -2922,6 +2925,29 @@ export class TerrainSystem {
       if (truck) slots[i].set(truck.x, truck.y, truck.z, truck.radius ?? 2.4);
       else slots[i].set(0, -999, 0, 0);
     }
+  }
+
+  /**
+   * Wet or dry the ground without rebuilding it.
+   *
+   * Rain changes a surface in two ways the eye reads immediately: the albedo
+   * drops (wet dirt is darker) and the specular lobe tightens (the same dirt
+   * now mirrors the bright overcast lid). Both are material uniforms, so this
+   * costs one uniform update per frame and no shader recompile.
+   */
+  setWetness(value) {
+    const wet = Math.min(1, Math.max(0, Number(value) || 0));
+    this.wetness = wet;
+    const material = this.material;
+    if (!material) return;
+
+    // The material colour is the shared white multiplier over every baked
+    // vertex colour. Pulling it down leaves the biome palette intact while the
+    // whole world reads as soaked; dry ground returns to exactly 1.0.
+    material.color.setScalar(1 - wet * 0.26);
+    // Roughness 0.95 dry to 0.55 under a downpour: rain is the one time the
+    // terrain should catch a broad sky highlight instead of staying matte.
+    material.roughness = 0.95 - wet * 0.4;
   }
 
   /**
