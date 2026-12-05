@@ -678,6 +678,7 @@ export function createProvingHud({ bench, vehicle }) {
     <div class="pg-hud-row"><span>Zone</span><b data-pg="zone">—</b></div>
     <div class="pg-hud-row"><span>Speed</span><b data-pg="speed">0 km/h</b></div>
     <div class="pg-hud-row"><span>Artic</span><b data-pg="artic">0.00 m</b></div>
+    <div class="pg-hud-row"><span>Sink</span><b data-pg="sink">0.0 cm</b></div>
     <div class="pg-hud-row"><span>Roll</span><b data-pg="roll">0.0°</b></div>
     <div class="pg-hud-row"><span>Run</span><b data-pg="run">idle</b></div>
   `;
@@ -687,6 +688,7 @@ export function createProvingHud({ bench, vehicle }) {
     zone: panel.querySelector('[data-pg="zone"]'),
     speed: panel.querySelector('[data-pg="speed"]'),
     artic: panel.querySelector('[data-pg="artic"]'),
+    sink: panel.querySelector('[data-pg="sink"]'),
     roll: panel.querySelector('[data-pg="roll"]'),
     run: panel.querySelector('[data-pg="run"]'),
   };
@@ -702,6 +704,8 @@ export function createProvingHud({ bench, vehicle }) {
       fields.zone.textContent = bench.currentZone;
       fields.speed.textContent = `${telemetry.speedKmh.toFixed(0)} km/h`;
       fields.artic.textContent = `${bench.best.articulation.toFixed(2)} m`;
+      // Live sinkage says more about soft ground than the abstract artic peak.
+      fields.sink.textContent = `${telemetry.sinkCm.toFixed(1)} cm`;
       fields.roll.textContent = `${(bench.best.bodyRoll * 57.2958).toFixed(1)}°`;
       const state = bench.state;
       fields.run.textContent = state.active

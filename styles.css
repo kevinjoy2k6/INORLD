@@ -436,6 +436,25 @@ html, body {
   min-width: 130px;
 }
 
+/* ---- garage step -------------------------------------------------------
+   The rig is the subject of this step, so on a wide screen the card keeps the
+   left column and the backdrop fades out over the truck: the staged vehicle
+   stays legible while paint and accessories are being chosen. */
+@media (min-width: 1040px) {
+  body.lobby-garage .lobby {
+    grid-template-columns: minmax(0, 470px);
+    justify-content: start;
+    padding-left: clamp(24px, 6vw, 110px);
+    background: linear-gradient(
+      100deg,
+      rgba(7, 10, 13, 0.94) 0%,
+      rgba(7, 10, 13, 0.88) 42%,
+      rgba(7, 10, 13, 0.16) 68%,
+      rgba(7, 10, 13, 0) 100%
+    );
+  }
+}
+
 .play-summary {
   display: flex;
   align-items: baseline;

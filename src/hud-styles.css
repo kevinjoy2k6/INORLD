@@ -1782,7 +1782,8 @@ body.xh-minimal .xh-density {
 
 /* Photo mode always wins over HUD opacity. */
 body.photo-active #xh-hud,
-body.photo-active #xh-touch {
+body.photo-active #xh-touch,
+body.photo-active .pg-hud {
   display: none !important;
 }
 

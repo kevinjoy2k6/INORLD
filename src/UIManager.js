@@ -215,6 +215,12 @@ export class UIManager {
       this._flowIndexEl.textContent = `0${next + 1} / 0${FLOW_STEPS.length}`;
     }
     if (this._flowNameEl) this._flowNameEl.textContent = step.name;
+    // Garage: hand the camera to the staged rig view and move the card aside,
+    // so the truck you are fitting is on screen instead of behind the card.
+    document.body.classList.toggle('lobby-garage', step.id === 'garage');
+    if (this.cameraController?.setGarageView) {
+      this.cameraController.setGarageView(step.id === 'garage');
+    }
     if (this._flowBack) this._flowBack.hidden = next === 0;
     if (this._flowNext) {
       this._flowNext.hidden = !step.next;
@@ -384,6 +390,8 @@ export class UIManager {
 
   _enterGame() {
     this._inLobby = false;
+    document.body.classList.remove('lobby-garage');
+    if (this.cameraController?.setGarageView) this.cameraController.setGarageView(false);
     if (this.lobbyEl) this.lobbyEl.style.display = 'none';
     if (this.hudEl) {
       this.hudEl.hidden = false;

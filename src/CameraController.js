@@ -37,6 +37,16 @@ export const FOCUS_LABEL = {
 
 const FOCUS_ORDER = [FOCUS_MODE.AUTO, FOCUS_MODE.WHEEL, FOCUS_MODE.TRAILER];
 
+/** How much a surface shakes the camera at speed, 0 = smooth. */
+const SURFACE_ROUGHNESS = {
+  hardpack: 0.25,
+  mud: 1,
+  sand: 0.7,
+  snow: 0.55,
+  rock: 0.9,
+  water: 0.4,
+};
+
 /** Frame-rate independent exponential damping. */
 function damp(current, target, lambda, dt) {
   return current + (target - current) * (1 - Math.exp(-lambda * dt));
@@ -79,6 +89,9 @@ export class CameraController {
     this.mode = CAMERA_MODE.CINEMATIC;
     this.focus = FOCUS_MODE.AUTO;
     this.teammates = [];
+    // Lobby garage: hold a staged three-quarter view of the rig instead of
+    // chasing it, so paint and accessory changes are visible as they happen.
+    this.garageView = false;
 
     /* ---- cinematic state ---- */
     this.cineDistance = 10.4;
@@ -110,6 +123,11 @@ export class CameraController {
     this._wheelPos = new THREE.Vector3();
     this._trailerPos = new THREE.Vector3();
     this._tmp = new THREE.Vector3();
+    this._garagePos = new THREE.Vector3();
+    this._garageTarget = new THREE.Vector3();
+    this._garageFwd = new THREE.Vector3();
+    this._garageRight = new THREE.Vector3();
+    this._shakePhase = 0;
 
     this._rayFrom = new CANNON.Vec3();
     this._rayTo = new CANNON.Vec3();
@@ -141,6 +159,19 @@ export class CameraController {
   toggleMode() {
     const next = CAMERA_MODE_ORDER[(CAMERA_MODE_ORDER.indexOf(this.mode) + 1) % CAMERA_MODE_ORDER.length];
     return this.setMode(next);
+  }
+
+  /**
+   * Lobby garage: frame the parked rig on a fixed three-quarter stage. The
+   * truck is the subject of that step, so the chase camera stands down until
+   * the flow leaves the garage or the expedition starts.
+   */
+  setGarageView(on) {
+    const next = !!on;
+    if (next === this.garageView) return this.garageView;
+    this.garageView = next;
+    this.transition = next ? 0.7 : 0.9;
+    return this.garageView;
   }
 
   setFocus(focus) {
@@ -241,11 +272,13 @@ export class CameraController {
 
     this.transition = Math.max(0, this.transition - dt);
 
-    const desired = this.mode === CAMERA_MODE.COCKPIT
-      ? this._cockpitPose(dt, forward)
-      : this.mode === CAMERA_MODE.CINEMATIC
-        ? this._cinematicPose(dt, forward)
-        : this._tacticalPose(dt);
+    const desired = this.garageView
+      ? this._garagePose()
+      : this.mode === CAMERA_MODE.COCKPIT
+        ? this._cockpitPose(dt, forward)
+        : this.mode === CAMERA_MODE.CINEMATIC
+          ? this._cinematicPose(dt, forward)
+          : this._tacticalPose(dt);
 
     /* ---- damp the rendered pose toward the desired one ---- */
     let positionLambda = this.mode === CAMERA_MODE.CINEMATIC ? 5.2 : 9.5;
@@ -284,6 +317,36 @@ export class CameraController {
       this.camera.fov = this.fov;
       this.camera.updateProjectionMatrix();
     }
+  }
+
+  /**
+   * Garage stage: a low front-right three-quarter of the parked rig, panned so
+   * the truck sits right of centre and the lobby card never covers it. Built
+   * from the chassis frame, so it holds on any map, heading or spawn point.
+   */
+  _garagePose() {
+    const group = this.vehicle.group;
+    const q = group.quaternion;
+    const base = group.position;
+    const forward = this._garageFwd.set(0, 0, 1).applyQuaternion(q);
+    const right = this._garageRight.set(1, 0, 0).applyQuaternion(q);
+
+    const position = this._garagePos.set(
+      base.x + forward.x * 11.4 + right.x * 3.6,
+      base.y + 3.2,
+      base.z + forward.z * 11.4 + right.z * 3.6,
+    );
+    const target = this._garageTarget.set(base.x, base.y + 0.8, base.z);
+
+    // Pan the camera rig left: the truck then lands right of centre, clear of
+    // the card, without moving the truck itself.
+    const pan = 2.8;
+    position.x -= right.x * pan;
+    position.z -= right.z * pan;
+    target.x -= right.x * pan;
+    target.z -= right.z * pan;
+
+    return { position, target, fov: 42 };
   }
 
   /**
@@ -381,6 +444,21 @@ export class CameraController {
 
     target.x += this.lead.x;
     target.z += this.lead.z;
+
+    // Rough ground at speed shakes the camera; the same ground at a crawl does
+    // not. This rides on top of the damped pose, so it never fights it.
+    const groundSpeed = Math.abs(this.vehicle.speed || 0);
+    const shakePace = Math.min(1, groundSpeed / 16);
+    const groundRough = SURFACE_ROUGHNESS[this.vehicle.surfaceKey] || 0.35;
+    const shakeAmp = shakePace * shakePace * groundRough * 0.05;
+    if (shakeAmp > 1e-4) {
+      this._shakePhase += dt * (7 + groundSpeed * 0.4);
+      position.y += Math.sin(this._shakePhase) * shakeAmp;
+      position.x += Math.cos(this._shakePhase * 0.63) * shakeAmp * 0.6;
+      target.y += Math.sin(this._shakePhase * 1.7) * shakeAmp * 0.35;
+    }
+    // The chassis sits lower in soft ground; let the eye settle with it.
+    target.y -= Math.min(0.24, (this.vehicle.sinkAvg || 0) * 0.35);
 
     const yaw = this.heading;
     const horizontal = Math.cos(pitch) * distance;

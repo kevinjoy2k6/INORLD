@@ -155,9 +155,14 @@ export class TireAudio {
       smoothParam(wheel.crunchBand.frequency, profile.band * 1.7, now, 0.08);
       // Inside the cab the grit is filtered out by the floor pan; the body thump
       // survives, which is why a muddy trail sounds duller from the driver's seat.
+      // A spinning tyre tearing at the ground is the loud moment, not simply a
+      // fast one: slip carries the squelch, speed only opens the bed.
+      const scrub = Math.min(1.4, slip * 1.5);
       smoothParam(
         wheel.crunchGain.gain,
-        contact * profile.crunch * Math.min(1, motion) * 0.5 * (1 - this.interior * 0.55) * (1 - sampleMix * 0.7),
+        contact * profile.crunch
+          * Math.min(1, 0.4 * motion + 0.7 * scrub)
+          * 0.5 * (1 - this.interior * 0.55) * (1 - sampleMix * 0.7),
         now,
         0.06,
       );

@@ -1296,6 +1296,90 @@ export class TerrainSystem {
 
   /* ---------------- public queries ---------------- */
 
+  /**
+   * Height and vertex colour of the *rendered* surface, using the same
+   * triangulation as the chunk index buffer. The rut patch must lie exactly on
+   * the mesh it replaces, and bilinear interpolation disagrees with those
+   * triangles by several centimetres on rough ground.
+   */
+  sampleMesh(x, z, out = { height: 0, color: { r: 0, g: 0, b: 0 }, normal: { x: 0, y: 1, z: 0 } }) {
+    const fx = (x + this.halfSize) / ELEMENT;
+    const fz = (z + this.halfSize) / ELEMENT;
+    const i = Math.min(VERTS - 2, Math.max(0, Math.floor(fx)));
+    const j = Math.min(VERTS - 2, Math.max(0, Math.floor(fz)));
+    const u = clamp01(fx - i);
+    const v = clamp01(fz - j);
+    const ia = i * VERTS + j;
+    const ib = (i + 1) * VERTS + j;
+    const ic = (i + 1) * VERTS + (j + 1);
+    const id = i * VERTS + (j + 1);
+
+    // Same split as _buildMesh: a quad is (a, d, b) and (b, d, c).
+    let wa;
+    let wb;
+    let wc;
+    let wd;
+    if (u + v <= 1) {
+      wa = 1 - u - v; wb = u; wc = 0; wd = v;
+    } else {
+      wa = 0; wb = 1 - v; wc = u + v - 1; wd = 1 - u;
+    }
+
+    out.height = this.heights[ia] * wa + this.heights[ib] * wb
+      + this.heights[ic] * wc + this.heights[id] * wd;
+
+    const colors = this.meshColors;
+    if (colors) {
+      out.color.r = colors[ia * 3] * wa + colors[ib * 3] * wb
+        + colors[ic * 3] * wc + colors[id * 3] * wd;
+      out.color.g = colors[ia * 3 + 1] * wa + colors[ib * 3 + 1] * wb
+        + colors[ic * 3 + 1] * wc + colors[id * 3 + 1] * wd;
+      out.color.b = colors[ia * 3 + 2] * wa + colors[ib * 3 + 2] * wb
+        + colors[ic * 3 + 2] * wc + colors[id * 3 + 2] * wd;
+    }
+
+    // Interpolating the vertex normals is what keeps a fine mesh on top of this
+    // one shading like it: a flat patch normal would read as a lighter square.
+    const normals = this.meshNormals || (this.meshNormals = this._bakeMeshNormals());
+    const n = out.normal || (out.normal = { x: 0, y: 1, z: 0 });
+    let nx = normals[ia * 3] * wa + normals[ib * 3] * wb
+      + normals[ic * 3] * wc + normals[id * 3] * wd;
+    let ny = normals[ia * 3 + 1] * wa + normals[ib * 3 + 1] * wb
+      + normals[ic * 3 + 1] * wc + normals[id * 3 + 1] * wd;
+    let nz = normals[ia * 3 + 2] * wa + normals[ib * 3 + 2] * wb
+      + normals[ic * 3 + 2] * wc + normals[id * 3 + 2] * wd;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    n.x = nx / len;
+    n.y = ny / len;
+    n.z = nz / len;
+    return out;
+  }
+
+  /**
+   * The same central-difference normals the chunks carry, byte for byte, so
+   * the rut patch lights its vertices exactly like the ground it replaces.
+   * Built once, on the first sample that asks for a normal.
+   */
+  _bakeMeshNormals() {
+    const normals = new Float32Array(VERTS * VERTS * 3);
+    const h = this.heights;
+    for (let i = 0; i < VERTS; i += 1) {
+      const leftI = Math.max(0, i - 1) * VERTS;
+      const rightI = Math.min(VERTS - 1, i + 1) * VERTS;
+      for (let j = 0; j < VERTS; j += 1) {
+        const nx = h[leftI + j] - h[rightI + j];
+        const nz = h[i * VERTS + Math.max(0, j - 1)] - h[i * VERTS + Math.min(VERTS - 1, j + 1)];
+        const ny = 2 * ELEMENT;
+        const inv = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+        const o = (i * VERTS + j) * 3;
+        normals[o] = nx * inv;
+        normals[o + 1] = ny * inv;
+        normals[o + 2] = nz * inv;
+      }
+    }
+    return normals;
+  }
+
   getHeightAt(x, z) {
     const fx = (x + this.halfSize) / ELEMENT;
     const fz = (z + this.halfSize) / ELEMENT;
@@ -1692,6 +1776,11 @@ export class TerrainSystem {
       colors[v * 3 + 1] *= k;
       colors[v * 3 + 2] *= k;
     }
+
+    // Kept for the local rut patch, which must tint and shade its vertices
+    // exactly like the chunk it sits on. Normals are baked on demand.
+    this.meshColors = colors;
+    this.meshNormals = null;
 
     const indices = new Uint32Array(SEGMENTS * SEGMENTS * 6);
     let cursor = 0;

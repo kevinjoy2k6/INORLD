@@ -1237,7 +1237,7 @@ export class VehicleMeshBuilder {
    * }
    */
   updateRig(state) {
-    const { suspLen, wheelSteer, spin, attachY, dt = 0.016 } = state;
+    const { suspLen, wheelSteer, spin, attachY, dt = 0.016, sink = null } = state;
 
     /* ---- solid axles: sit at hub height and roll with the terrain ---- */
     const frontY = attachY - (suspLen[0] + suspLen[1]) * 0.5;
@@ -1278,6 +1278,21 @@ export class VehicleMeshBuilder {
     this.bodyGroup.rotation.x = this._pitch;
     this.bodyGroup.position.x = this.jitter.x;
     this.bodyGroup.position.y = this.bodyBaseY + this.jitter.y;
+
+    /* ---- a tyre pressed into a rut loses its rounded shoulder ---- */
+    if (sink) {
+      for (let i = 0; i < this.wheels.length; i += 1) {
+        const wheel = this.wheels[i];
+        if (wheel.baseY === undefined) wheel.baseY = wheel.pivot.position.y;
+        const t = Math.min(1, (sink[i] || 0) / 0.42);
+        // Flattened by the ground, the tyre squashes and spreads a little, and
+        // the hub drops by the same amount so the contact stays on the floor.
+        const squash = 1 - 0.1 * t;
+        wheel.pivot.scale.y = squash;
+        wheel.pivot.scale.x = 1 + 0.03 * t;
+        wheel.pivot.position.y = wheel.baseY - (1 - squash) * this.wheelRadius;
+      }
+    }
 
     /* ---- meaty tyre deformation already lives in the geometry (psi) ---- */
 

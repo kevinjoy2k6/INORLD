@@ -183,6 +183,10 @@ const TUNE = {
   maxBrakeTorque: 2400,
   handbrakeTorque: 3600,
   slipStiffness: 6.2,
+  // Speed at which soft ground starts to carry the truck instead of
+  // swallowing it (m/s), and the fraction of the sinkage that speed takes back.
+  floatSpeed: 9,
+  floatDepth: 0.62,
   // Lateral force is a damper on sideways velocity, so it can only hold a
   // sidehill once the truck is already creeping. At 0.62 that creep settled at
   // ~1.6 m/s; 1.3 halves it without touching the cornering limit (the force is
@@ -268,6 +272,18 @@ export class OffroadVehicle {
     this.omega = new Float32Array(4);
     this.slip = new Float32Array(4);
     this.sink = new Float32Array(4);
+    // How much of the ground's support the wheel has at its current speed:
+    // 1 at a crawl (full sinkage and drag), less as it planes.
+    this.float = new Float32Array(4).fill(1);
+    // Deformation fed back into handling, written by RutSystem.
+    this.rutSampler = null;
+    this.rutDepth = new Float32Array(4);
+    this.rutLip = new Float32Array(4);
+    this._rutSample = { x: 0, z: 0, depth: 0, lip: 0, found: false };
+    this._wallowPhase = 0;
+    this._wallowAmp = 0;
+    this._wallowQuat = new THREE.Quaternion();
+    this._wallowEuler = new THREE.Euler(0, 0, 0, 'XYZ');
     this.wheelSteer = new Float32Array(4);
     this.wheelTorque = new Float32Array(4);
     this.spinAngle = new Float32Array(4);
@@ -728,6 +744,14 @@ export class OffroadVehicle {
     let sinkTotal = 0;
     this.maxWaterDepth = 0;
 
+    // Real soft ground supports a fast tyre and swallows a slow one. Speed
+    // therefore scales the sinkage and the medium's drag: a truck that keeps
+    // moving floats, one that stops digs in. This is the same sink used by the
+    // rest of the simulation and by the rut stamps, so the picture follows.
+    const planarSpeed = Math.hypot(body.velocity.x, body.velocity.z);
+    const pace = clamp(planarSpeed / TUNE.floatSpeed, 0, 1);
+    const planing = 1 - TUNE.floatDepth * Math.pow(pace, 1.3);
+
     for (let i = 0; i < 4; i += 1) {
       const wheel = WHEELS[i];
       const attachLocal = new CANNON.Vec3(wheel.x, TUNE.attachY, wheel.z);
@@ -808,13 +832,18 @@ export class OffroadVehicle {
       const normal = new CANNON.Vec3(result.hitNormalWorld.x, result.hitNormalWorld.y, result.hitNormalWorld.z);
       normal.normalize();
 
-      /* --- soft soil sinkage --- */
+      /* --- soft soil sinkage, reduced by speed --- */
       if (surface.sinkage <= 0) {
+        this.float[i] = 1;
         this.sink[i] = Math.max(0, this.sink[i] - dt * 3);
       } else {
         const loaded = clamp((this.load[i] || refLoad) / refLoad, 0.35, 1.8);
         const dig = 1 + surface.dig * Math.min(1, Math.abs(this.slip[i])) * (this.load[i] > refLoad * 0.5 ? 1 : 0.3);
-        const target = Math.min(surface.sinkage * 1.6, surface.sinkage * (1 - 0.55 * this.deflation) * loaded * dig);
+        this.float[i] = planing;
+        const target = Math.min(
+          surface.sinkage * 1.6,
+          surface.sinkage * (1 - 0.55 * this.deflation) * loaded * dig * planing,
+        );
         this.sink[i] += (target - this.sink[i]) * Math.min(1, dt * 2.4);
       }
 
@@ -964,12 +993,28 @@ export class OffroadVehicle {
     let antiSquatForce = 0;
 
     /* --- friction capacity per wheel, needed for the diff model --- */
+    // Ruts are an input to handling, not just a picture: a wheel sitting in
+    // its own track takes a little extra grip, and one straddling the lip
+    // pulls sideways and rolls the chassis. One grid lookup per wheel.
+    const rut = this._rutSample;
+    for (let i = 0; i < 4; i += 1) {
+      this.rutDepth[i] = 0;
+      this.rutLip[i] = 0;
+      if (!this.grounded[i] || !this.rutSampler) continue;
+      this.rutSampler(this.contactPoint[i].x, this.contactPoint[i].z, rut);
+      if (!rut.found) continue;
+      this.rutDepth[i] = rut.depth;
+      this.rutLip[i] = rut.lip;
+    }
+
     for (let i = 0; i < 4; i += 1) {
       const surface = this.wheelSurface[i];
       let mu = surface.grip * this.psiGripFactor;
       if (surface.sinkage > 0) {
         mu *= 1 - 0.22 * clamp(this.sink[i] / surface.sinkage, 0, 1);
       }
+      // A packed rut floor is firmer than the loose shoulder beside it.
+      if (this.rutDepth[i] > 0.05) mu *= 1 + 0.18 * this.rutDepth[i];
       this.cap[i] = this.grounded[i] ? mu * this.load[i] : 0;
     }
 
@@ -1032,6 +1077,18 @@ export class OffroadVehicle {
         forceLong = cap * Math.tanh(slipRatio * TUNE.slipStiffness);
         forceLat = -clamp(vLat * TUNE.lateralStiffness, -1, 1) * cap;
 
+        // Tramlining: the tyre is pulled toward the bottom of the rut it is
+        // already in, which is what lets a well-worn trail steer the truck.
+        if (this.rutDepth[i] > 0.06) {
+          const dx = rut.x - contact.x;
+          const dz = rut.z - contact.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.04) {
+            const toward = (side.x * dx + side.z * dz) / d;
+            forceLat += toward * Math.min(0.35, 0.55 * this.rutDepth[i]) * cap;
+          }
+        }
+
         const magnitude = Math.hypot(forceLong, forceLat);
         if (magnitude > cap && magnitude > 1e-6) {
           const scale = cap / magnitude;
@@ -1060,7 +1117,8 @@ export class OffroadVehicle {
         }
 
         /* viscous drag of a deep medium, applied separately at the contact */
-        const viscous = surface.viscosity * this.sink[i];
+        // A planing tyre parts the medium instead of ploughing through it.
+        const viscous = surface.viscosity * this.sink[i] * (0.4 + 0.6 * this.float[i]);
         if (viscous > 0) {
           body.applyForce(
             new CANNON.Vec3(-velocity.x * viscous, -velocity.y * viscous, -velocity.z * viscous),
@@ -1088,6 +1146,17 @@ export class OffroadVehicle {
         this.brakeInput * TUNE.maxBrakeTorque * (this.handbrake && wheel.axle === 'rear' ? 1.5 : 1);
       this.omega[i] = moveTowards(this.omega[i], 0, (brakeTorque / TUNE.wheelInertia) * dt);
       this.omega[i] = clamp(this.omega[i], -160, 160);
+    }
+
+    /* --- ruts roll the truck: a wheel up on the lip lifts its corner --- */
+    const lipDiff = (this.rutLip[0] + this.rutLip[2]) - (this.rutLip[1] + this.rutLip[3]);
+    if (Math.abs(lipDiff) > 0.02) {
+      const fwd = new CANNON.Vec3();
+      body.quaternion.vmult(new CANNON.Vec3(0, 0, 1), fwd);
+      const moment = lipDiff * 900;
+      body.torque.x += fwd.x * moment;
+      body.torque.y += fwd.y * moment;
+      body.torque.z += fwd.z * moment;
     }
 
     /* --- anti-squat: the axle links absorb part of the pitch moment that the
@@ -1331,6 +1400,26 @@ export class OffroadVehicle {
       visual.spin.rotation.x = this.spinAngle[i];
     }
 
+    // Bogged wallow: a truck stuck in mud is never truly still. Slow roll and
+    // pitch while the tyres scrabble make "stuck" legible without a new state.
+    const bogged = this.sinkAvg > 0.1 && Math.abs(this.speed) < 0.9
+      && this.throttle > 0.15 && this.groundedCount > 1;
+    this._wallowPhase += dt * (bogged ? 1.7 : 3.4);
+    const wallowTarget = bogged ? Math.min(1, this.sinkAvg / 0.3) : 0;
+    this._wallowAmp += (wallowTarget - this._wallowAmp) * Math.min(1, dt * 2.2);
+    if (this._wallowAmp > 0.01) {
+      const amp = this._wallowAmp;
+      this._wallowEuler.set(
+        Math.sin(this._wallowPhase * 0.7 + 1.1) * 0.012 * amp,
+        0,
+        Math.sin(this._wallowPhase) * 0.02 * amp,
+        'XYZ',
+      );
+      this._wallowQuat.setFromEuler(this._wallowEuler);
+      this.group.quaternion.multiply(this._wallowQuat);
+      this.group.position.y -= Math.sin(this._wallowPhase * 1.3) * 0.025 * amp;
+    }
+
     // Phase 9: the rest of the running gear — articulating axles, springs that
     // compress, body roll/pitch and the mud that comes home on the treads.
     if (this.builder && this.builder.updateRig) {
@@ -1340,6 +1429,7 @@ export class OffroadVehicle {
         spin: this.spinAngle,
         attachY: TUNE.attachY,
         surfaces: this.wheelSurface,
+        sink: this.sink,
         dt,
       });
     }
