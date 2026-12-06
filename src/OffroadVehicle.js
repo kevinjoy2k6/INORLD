@@ -28,6 +28,8 @@ export const PHYS_GROUPS = {
  *  dig             how strongly wheelspin deepens the rut
  *  viscosity       N per (m/s) per metre of sinkage — the drag of the medium
  *  rollResistance  rolling resistance coefficient
+ *  cohesion        N of shear strength per wheel at full sinkage: the mud's
+ *                  grip on the tread, which breaks as the tyre spins through it
  * ------------------------------------------------------------------ */
 export const SURFACES = {
   hardpack: {
@@ -38,6 +40,7 @@ export const SURFACES = {
     dig: 0.0,
     viscosity: 60,
     rollResistance: 0.018,
+    cohesion: 0,
     color: 0x8a7752,
   },
   mud: {
@@ -48,6 +51,7 @@ export const SURFACES = {
     dig: 1.1,
     viscosity: 1100,
     rollResistance: 0.16,
+    cohesion: 420,
     color: 0x3a2a1e,
   },
   sand: {
@@ -58,6 +62,7 @@ export const SURFACES = {
     dig: 0.7,
     viscosity: 700,
     rollResistance: 0.13,
+    cohesion: 180,
     color: 0xbfa878,
   },
   snow: {
@@ -68,6 +73,7 @@ export const SURFACES = {
     dig: 0.5,
     viscosity: 500,
     rollResistance: 0.1,
+    cohesion: 120,
     color: 0xdde6ee,
   },
   rock: {
@@ -78,6 +84,7 @@ export const SURFACES = {
     dig: 0.0,
     viscosity: 0,
     rollResistance: 0.03,
+    cohesion: 0,
     color: 0x6a6259,
   },
 };
@@ -199,6 +206,9 @@ const TUNE = {
   maxPsi: PSI_RANGE.max,
   tireRefPsi: PSI_RANGE.ref,
   tankCapacity: 80,
+  // Depth of a fully stamped groove in metres; must match MAX_STAMP_DEPTH in
+  // MudRutShader so the physics follows the surface the shader draws.
+  rutDepthMetres: 0.34,
 };
 
 function clamp(value, min, max) {
@@ -832,6 +842,22 @@ export class OffroadVehicle {
       const normal = new CANNON.Vec3(result.hitNormalWorld.x, result.hitNormalWorld.y, result.hitNormalWorld.z);
       normal.normalize();
 
+      /* --- ground memory: the wheel rides the deformed surface --- */
+      // The collision mesh is the original heightfield, so it knows nothing
+      // about the groove cut into it. A tyre crossing an existing track must
+      // drop to that track's floor instead of floating on the old surface:
+      // the rut map's depth is the same deformation the shader draws.
+      let rutFloor = 0;
+      if (this.rutSampler) {
+        this.rutSampler(result.hitPointWorld.x, result.hitPointWorld.z, this._rutSample);
+        if (this._rutSample.found) {
+          rutFloor = Math.min(
+            this._rutSample.depth * TUNE.rutDepthMetres,
+            surface.sinkage * 1.2,
+          );
+        }
+      }
+
       /* --- soft soil sinkage, reduced by speed --- */
       if (surface.sinkage <= 0) {
         this.float[i] = 1;
@@ -840,10 +866,12 @@ export class OffroadVehicle {
         const loaded = clamp((this.load[i] || refLoad) / refLoad, 0.35, 1.8);
         const dig = 1 + surface.dig * Math.min(1, Math.abs(this.slip[i])) * (this.load[i] > refLoad * 0.5 ? 1 : 0.3);
         this.float[i] = planing;
-        const target = Math.min(
+        // Never sit above a groove already cut here; the floor of the track is
+        // ground the tyre has to reach.
+        const target = Math.max(rutFloor, Math.min(
           surface.sinkage * 1.6,
           surface.sinkage * (1 - 0.55 * this.deflation) * loaded * dig * planing,
-        );
+        ));
         this.sink[i] += (target - this.sink[i]) * Math.min(1, dt * 2.4);
       }
 
@@ -1096,9 +1124,28 @@ export class OffroadVehicle {
           forceLat *= scale;
         }
 
-        /* rolling resistance grows as the tyres flatten */
-        const roll = surface.rollResistance * (1 + 1.1 * this.deflation) * normalLoad;
+        /* rolling resistance grows as the tyres flatten, and falls in a packed
+           rut: a worn line is smoother than the loose shoulder beside it */
+        const roll = surface.rollResistance
+          * (1 + 1.1 * this.deflation)
+          * (1 - 0.3 * this.rutDepth[i])
+          * normalLoad;
         if (Math.abs(vLong) > 0.05) forceLong -= Math.sign(vLong) * roll;
+
+        /* --- cohesive soil: the mud holds the tread until it shears --- */
+        // Wet clay grips the tyre even when nothing is spinning: pulling away
+        // needs real force. The bond breaks as the tread shears through it, so
+        // a spinning wheel frees itself, which is what makes momentum (and the
+        // throttle) the way out of a bog. tanh keeps the force continuous
+        // through zero, so a stationary truck never jitters.
+        const cohesion = surface.cohesion || 0;
+        if (cohesion > 0) {
+          const sinkRatio = surface.sinkage > 0 ? clamp(this.sink[i] / surface.sinkage, 0, 1) : 0;
+          const broken = 1 - 0.6 * Math.min(1, Math.abs(slipRatio));
+          const hold = cohesion * sinkRatio * broken;
+          forceLong -= Math.tanh(vLong / 0.22) * hold;
+          forceLat -= Math.tanh(vLat / 0.22) * hold * 0.5;
+        }
 
         antiSquatForce += forceLong;
 

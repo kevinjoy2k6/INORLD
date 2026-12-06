@@ -154,6 +154,7 @@ export const BIOMES = {
     dig: 0.35,
     viscosity: 110,
     rollResistance: 0.028,
+    cohesion: 50,
     color: 0x7d6845,
   },
   hardpack: {
@@ -170,6 +171,7 @@ export const BIOMES = {
     dig: 0.1,
     viscosity: 60,
     rollResistance: 0.019,
+    cohesion: 0,
     color: 0x6d5b40,
   },
   mud: {
@@ -186,6 +188,7 @@ export const BIOMES = {
     dig: 1.15,
     viscosity: 1100,
     rollResistance: 0.17,
+    cohesion: 420,
     color: 0x3a2a1c,
   },
   sand: {
@@ -206,6 +209,7 @@ export const BIOMES = {
     dig: 0.72,
     viscosity: 380,
     rollResistance: 0.075,
+    cohesion: 180,
     color: 0xbda274,
   },
   snow: {
@@ -222,6 +226,7 @@ export const BIOMES = {
     dig: 0.5,
     viscosity: 500,
     rollResistance: 0.1,
+    cohesion: 120,
     color: 0xdfe9f2,
   },
   rock: {
@@ -238,6 +243,7 @@ export const BIOMES = {
     dig: 0,
     viscosity: 0,
     rollResistance: 0.03,
+    cohesion: 0,
     color: 0x615a52,
   },
   water: {
@@ -254,6 +260,7 @@ export const BIOMES = {
     dig: 0.5,
     viscosity: 900,
     rollResistance: 0.11,
+    cohesion: 260,
     color: 0x4a4436,
   },
 };

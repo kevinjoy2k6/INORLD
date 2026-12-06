@@ -15,11 +15,14 @@ import * as THREE from 'three';
  *   a 5 m triangle.
  *
  *   Every grounded tyre stamps a contact dish plus the soil lip pushed up
- *   around it, max-blended so ruts accumulate but never saturate. The map is
- *   sampled by the terrain shaders to sink the tread, raise the soil and shade
- *   the result; it decays slowly so tracks slump back over about a minute and
- *   a half. The same stamps write a coarse CPU grid that the vehicle reads per
- *   wheel, so ruts pull and roll the truck.
+ *   around it, max-blended so ruts accumulate but never saturate. The lip is
+ *   loose soil and slumps back within about half a minute; the pressed groove
+ *   sets much longer. Width follows tyre pressure: a deflated tyre spreads its
+ *   load and leaves a wider track than a hard one. The map is sampled by the
+ *   terrain shaders to sink the tread, raise the soil and shade the result.
+ *   The same stamps write a coarse CPU grid that the vehicle reads per wheel,
+ *   so ruts pull, roll and carry the truck, and that grid ages out with the
+ *   map so handling never reacts to a groove the ground has lost.
  *
  * LOW
  *   No render target, no patch: quads are laid along each tyre's path, with
@@ -35,9 +38,14 @@ const TEXELS_PER_METRE = 8;
 // (the track is 1.72 m wide).
 const STAMP_LENGTH = 1.5;
 const STAMP_WIDTH_PER_TIRE = 2.6;
-// Tracks fade back in over roughly DECAY_HALF_LIFE seconds.
+// Tracks fade back in over roughly DECAY_HALF_LIFE seconds. The lip is loose,
+// thrown-up soil and slumps long before the pressed floor of the groove does;
+// compacted snow sets hardest and lingers.
 const DECAY_INTERVAL = 8;
 const DECAY_HALF_LIFE = 95;
+const LIP_HALF_LIFE = 28;
+const SNOW_HALF_LIFE = 150;
+const CELL_PRUNE_INTERVAL = 2; // seconds between handling-grid prune/decay steps
 // CPU rut grid for handling feedback.
 const RUT_CELL = 1.5;
 const RUT_PRUNE_RADIUS = 55;
@@ -882,7 +890,7 @@ export class RutSystem {
     this.uniforms.uRutMap.value = this.rt.texture;
   }
 
-  /** Slow slump: multiply the whole map down by a fixed factor every few seconds. */
+  /** Slow slump: scale each channel down by its own rate every few seconds. */
   _decay(dt) {
     if (!this.rt || this.rtSize === 0 || !this.decayMaterial) return;
     this.decayTimer += dt;
@@ -890,12 +898,15 @@ export class RutSystem {
     this.decayTimer = 0;
 
     const k = Math.pow(0.5, DECAY_INTERVAL / DECAY_HALF_LIFE);
+    const kLip = Math.pow(0.5, DECAY_INTERVAL / LIP_HALF_LIFE);
+    const kSnow = Math.pow(0.5, DECAY_INTERVAL / SNOW_HALF_LIFE);
     const renderer = this.renderer;
     const previousTarget = renderer.getRenderTarget();
     const previousAutoClear = renderer.autoClear;
     const previousScissor = renderer.getScissorTest();
 
-    this.decayMaterial.uniforms.uK.value.set(k, k, k, k);
+    // r = groove depth, g = mud/wetness, b = snow, a = pushed-up lip.
+    this.decayMaterial.uniforms.uK.value.set(k, k, kSnow, kLip);
     this.fullMesh.material = this.decayMaterial;
     renderer.setScissorTest(false);
     renderer.autoClear = false;
@@ -1000,7 +1011,16 @@ export class RutSystem {
       // Do not re-stamp a stationary tyre every interval.
       if (this._lastPos[i].distanceToSquared(ground) < 0.0025 && carried < 0.06) continue;
 
-      this._stampAt(ground.x, ground.y + 0.02, ground.z, yaw, this._stampWidth(key, vehicle.tireWidth), channel, i % 2 === 0 ? -1 : 1, key);
+      this._stampAt(
+        ground.x,
+        ground.y + 0.02,
+        ground.z,
+        yaw,
+        this._stampWidth(key, vehicle.tireWidth, vehicle.deflation),
+        channel,
+        i % 2 === 0 ? -1 : 1,
+        key,
+      );
       this._recordStamp(ground, sink, yaw, key);
       this._lastPos[i].copy(ground);
       stamped = true;
@@ -1040,17 +1060,22 @@ export class RutSystem {
     this._writeCell(x, z, channel.x, channel.w);
   }
 
-  _stampWidth(key, tireWidth) {
-    const base = Math.max(0.9, (tireWidth || 0.4) * STAMP_WIDTH_PER_TIRE);
+  _stampWidth(key, tireWidth, deflation = 0) {
+    // A soft tyre lays a wider footprint, so its track is wider and the soil is
+    // pushed further out; a hard tyre cuts a narrower, deeper groove.
+    const base = Math.max(0.9, (tireWidth || 0.4) * STAMP_WIDTH_PER_TIRE) * (1 + 0.18 * deflation);
     if (key === 'sand') return base * 1.15;
     if (key === 'snow') return base * 1.05;
     return base;
   }
 
   _channelFor(key, sink) {
-    // Square root: a couple of centimetres on hardpack still leaves a readable
-    // track, without mud ever reaching full black.
-    const depth = Math.min(1, Math.sqrt(Math.max(0, sink) / MAX_STAMP_DEPTH));
+    // Linear, so a groove is as deep as the wheel actually sank (mud and water
+    // at face value, sand and snow compacting back a little). The tyre then
+    // sits on the floor it drew instead of the shader inventing its own depth.
+    // Readability of shallow scuffs comes from the colour boost in the terrain
+    // shader rather than from exaggerating their depth.
+    const depth = Math.min(1, Math.max(0, sink) / MAX_STAMP_DEPTH);
     // The lip is the displaced-soil half of the deformation. Wet, loose ground
     // throws a real shoulder; hardpack only scuffs, and snow compacts in place.
     switch (key) {
@@ -1099,8 +1124,15 @@ export class RutSystem {
 
   _pruneCells(x, z) {
     const limit = RUT_PRUNE_RADIUS * RUT_PRUNE_RADIUS;
+    // Handling must forget a track at the same rate as the picture, or the
+    // truck keeps reacting to a groove the ground has already slumped back
+    // over. Same half-lives, stepped at the prune interval.
+    const kDepth = Math.pow(0.5, CELL_PRUNE_INTERVAL / DECAY_HALF_LIFE);
+    const kLip = Math.pow(0.5, CELL_PRUNE_INTERVAL / LIP_HALF_LIFE);
     for (const [key, cell] of this.cells) {
-      if (cell.w <= 0) {
+      cell.d *= kDepth;
+      cell.l *= kLip;
+      if (cell.w <= 0 || cell.d < 0.02) {
         this.cells.delete(key);
         continue;
       }
@@ -1220,7 +1252,7 @@ export class RutSystem {
       const tint = this._tmpColor.setHex(surface.color || 0x3b2a1c).multiplyScalar(0.75);
       // LOW should still read as three surfaces: width and tint per surface,
       // plus a pale shoulder strip standing in for the pushed-up lip.
-      const width = Math.max(0.3, this._stampWidth(key, vehicle.tireWidth) * 0.34);
+      const width = Math.max(0.3, this._stampWidth(key, vehicle.tireWidth, vehicle.deflation) * 0.34);
       this.ribbons[i].push(ground.x, ground.y, ground.z, dirX, dirZ, tint, width);
       const lipTint = this._tmpColor
         .setHex(surface.color || 0x3b2a1c)
@@ -1240,7 +1272,7 @@ export class RutSystem {
       Math.round(ground.z * 100) / 100,
       Math.round(sink * 1000) / 1000,
       // Full stamp width, so a teammate's ground gives way the same amount.
-      Math.round((this.vehicle?.tireWidth || 0.4) * STAMP_WIDTH_PER_TIRE * 100) / 100,
+      Math.round(this._stampWidth(key, this.vehicle?.tireWidth, this.vehicle?.deflation) * 100) / 100,
       Math.round(yaw * 100) / 100,
       RUT_KEYS.indexOf(key) < 0 ? 0 : RUT_KEYS.indexOf(key),
     ]);
