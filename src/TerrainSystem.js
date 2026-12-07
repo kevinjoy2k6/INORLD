@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { REGIONS, ROADS, regionAt, WORLD, WORLD_DEF, WORLD_SCALE, SEED } from './Atlas.js';
+import { mulberry32, makeNoise2D, fbm, bakeAmbientOcclusion } from './Noise.js';
+import { terrainCore } from './TerrainCore.js';
+import { buildTrailField } from './TrailField.js';
 import {
   shapeProvingGround,
   resolveDatum,
@@ -10,102 +13,14 @@ import {
 
 /* ================================================================== *
  *  Deterministic noise
- *  A seeded mulberry32 feeds a permutation table; the permutation
- *  drives 2D simplex noise, and fBm stacks it into terrain.
+ *  The seeded simplex generator, its fBm stacking and the baked heightfield
+ *  occlusion used to live here. They are now `Noise.js` (the reference and
+ *  runtime fallback) and `wasm/assembly/terrain-core.ts` (the WebAssembly
+ *  core this module runs in preference). Both are bit-identical: see
+ *  `tests/wasm-terrain.test.mjs`, which asserts `Object.is` equality over the
+ *  real 417² grid. Keeping one copy of the maths is what stops a wasm build
+ *  and a fallback client disagreeing about the ground.
  * ================================================================== */
-
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const GRAD2 = [
-  [1, 1], [-1, 1], [1, -1], [-1, -1],
-  [1, 0], [-1, 0], [0, 1], [0, -1],
-];
-
-export function makeNoise2D(seed) {
-  const random = mulberry32(seed);
-  const p = new Uint8Array(256);
-  for (let i = 0; i < 256; i += 1) p[i] = i;
-  for (let i = 255; i > 0; i -= 1) {
-    const j = Math.floor(random() * (i + 1));
-    const tmp = p[i];
-    p[i] = p[j];
-    p[j] = tmp;
-  }
-  const perm = new Uint8Array(512);
-  for (let i = 0; i < 512; i += 1) perm[i] = p[i & 255];
-
-  const F2 = 0.5 * (Math.sqrt(3) - 1);
-  const G2 = (3 - Math.sqrt(3)) / 6;
-
-  return function noise2D(x, y) {
-    const s = (x + y) * F2;
-    const i = Math.floor(x + s);
-    const j = Math.floor(y + s);
-    const t = (i + j) * G2;
-    const x0 = x - (i - t);
-    const y0 = y - (j - t);
-
-    const i1 = x0 > y0 ? 1 : 0;
-    const j1 = x0 > y0 ? 0 : 1;
-
-    const x1 = x0 - i1 + G2;
-    const y1 = y0 - j1 + G2;
-    const x2 = x0 - 1 + 2 * G2;
-    const y2 = y0 - 1 + 2 * G2;
-
-    const ii = i & 255;
-    const jj = j & 255;
-
-    const g0 = GRAD2[perm[ii + perm[jj]] % 8];
-    const g1 = GRAD2[perm[ii + i1 + perm[jj + j1]] % 8];
-    const g2 = GRAD2[perm[ii + 1 + perm[jj + 1]] % 8];
-
-    let n0 = 0;
-    let n1 = 0;
-    let n2 = 0;
-
-    let t0 = 0.5 - x0 * x0 - y0 * y0;
-    if (t0 > 0) {
-      t0 *= t0;
-      n0 = t0 * t0 * (g0[0] * x0 + g0[1] * y0);
-    }
-    let t1 = 0.5 - x1 * x1 - y1 * y1;
-    if (t1 > 0) {
-      t1 *= t1;
-      n1 = t1 * t1 * (g1[0] * x1 + g1[1] * y1);
-    }
-    let t2 = 0.5 - x2 * x2 - y2 * y2;
-    if (t2 > 0) {
-      t2 *= t2;
-      n2 = t2 * t2 * (g2[0] * x2 + g2[1] * y2);
-    }
-
-    return 70 * (n0 + n1 + n2);
-  };
-}
-
-export function fbm(noise, x, y, octaves = 4, lacunarity = 2.03, gain = 0.5) {
-  let amplitude = 1;
-  let frequency = 1;
-  let sum = 0;
-  let norm = 0;
-  for (let o = 0; o < octaves; o += 1) {
-    sum += amplitude * noise(x * frequency, y * frequency);
-    norm += amplitude;
-    amplitude *= gain;
-    frequency *= lacunarity;
-  }
-  return sum / norm;
-}
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const clampNumber = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -376,10 +291,17 @@ export class TerrainSystem {
     this.waterGrid = new Float32Array(VERTS * VERTS);
     this.slopeGrid = new Float32Array(VERTS * VERTS);
 
-    this.noiseA = makeNoise2D(this.seed);
-    this.noiseB = makeNoise2D(this.seed + 7717);
-    this.noiseC = makeNoise2D(this.seed + 15485863);
-    this.noiseD = makeNoise2D(this.seed + 32452843);
+    // WebAssembly streams when `TerrainCore` loaded, the JS generator otherwise.
+    // The stream order is fixed (A, B, C, D), so a wasm client and a fallback
+    // client build the same permutation tables from the same seed.
+    const makeNoise = terrainCore
+      ? (seed) => terrainCore.makeNoise(seed) ?? makeNoise2D(seed)
+      : makeNoise2D;
+    this.noiseA = makeNoise(this.seed);
+    this.noiseB = makeNoise(this.seed + 7717);
+    this.noiseC = makeNoise(this.seed + 15485863);
+    this.noiseD = makeNoise(this.seed + 32452843);
+    this.noiseBackend = terrainCore && this.noiseA.__wasmStream !== undefined ? 'wasm' : 'js';
     this.random = mulberry32(this.seed ^ 0x9e3779b9);
 
     // A world brings the parts of itself that are code rather than data: its
@@ -1116,96 +1038,28 @@ export class TerrainSystem {
    * Nearest trail/path distance, grade height and width, sampled once on the
    * terrain grid. Generation passes read this instead of searching the paths
    * again, which is roughly a third of the boot cost on a 2 km map.
+   *
+   * The loop itself runs in `terrain-core.wasm` (`src/TrailField.js` holds the
+   * JavaScript reference and the fallback). It is the one boot pass that is
+   * genuinely O(vertices × waypoint legs) — tens of millions of segment tests
+   * over the 417² grid — so it is the pass that most wanted to leave the main
+   * thread's interpreter. Both paths produce the same bits; see
+   * `tests/wasm-trailfield.test.mjs`.
    */
   async _buildTrailField() {
-    const count = VERTS * VERTS;
-    const distance = new Float32Array(count);
-    const height = new Float32Array(count);
-    const coreHeight = new Float32Array(count);
-    const width = new Float32Array(count);
-    // Where two tracks run within metres of each other — every junction, and
-    // the trails that share a shoulder with a road — taking the nearest one
-    // snapped the grade between them, which is a step of several metres across
-    // a few metres of track. Average the grades instead.
-    const BLEND_RADIUS = PATH_BLEND_RADIUS;
-    const paths = this.trailPoints;
-    const bounds = this.pathBounds;
-    const trailHeights = this.trailHeights;
-    const widths = this.pathWidths;
-
-    for (let j = 0; j < VERTS; j += 1) {
-      await this._yield();
-      const z = -this.halfSize + j * ELEMENT;
-      for (let i = 0; i < VERTS; i += 1) {
-        const x = -this.halfSize + i * ELEMENT;
-        const index = i * VERTS + j;
-        // Direct search here: this IS the field being built.
-        let nearest = Infinity;
-        let nearestHeight = 0;
-        let nearestWidth = 3;
-        let heightSum = 0;
-        let weightSum = 0;
-
-        for (let p = 0; p < paths.length; p += 1) {
-          const box = bounds[p];
-          if (x < box.minX || x > box.maxX || z < box.minZ || z > box.maxZ) continue;
-          const path = paths[p];
-          const heights = trailHeights[p];
-          for (let k = 1; k < path.length; k += 1) {
-            const [x0, z0] = path[k - 1];
-            const [x1, z1] = path[k];
-            const dx = x1 - x0;
-            const dz = z1 - z0;
-            const lengthSq = dx * dx + dz * dz;
-            if (lengthSq < 1e-6) continue;
-            const t = clamp01(((x - x0) * dx + (z - z0) * dz) / lengthSq);
-            const d = Math.hypot(x - (x0 + dx * t), z - (z0 + dz * t));
-            if (d > BLEND_RADIUS && d >= nearest) continue;
-            const h = lerp(heights[k - 1], heights[k], t);
-            if (d < nearest) {
-              nearest = d;
-              nearestHeight = h;
-              nearestWidth = widths[p] ?? 3;
-            }
-            if (d < BLEND_RADIUS) {
-              const w = 1 / ((d + 2) * (d + 2));
-              heightSum += h * w;
-              weightSum += w;
-            }
-          }
-        }
-
-        distance[index] = nearest === Infinity ? 1e9 : nearest;
-        height[index] = weightSum > 0 ? heightSum / weightSum : nearestHeight;
-        coreHeight[index] = nearestHeight;
-        width[index] = nearestWidth;
-      }
-    }
-
-    // Start from the nearest authored grade: inverse-distance mixtures pull a
-    // centreline toward a different road merely because it runs nearby.
-    height.set(coreHeight);
-    // Diffuse only the cached corridor grades, never the landform grid. Eight
-    // small neighbourhoods remove junction seams without moving any waypoint.
-    const smoothHeight = new Float32Array(height);
-    for (let pass = 0; pass < 8; pass += 1) {
-      for (let i = 1; i < VERTS - 1; i += 1) {
-        for (let j = 1; j < VERTS - 1; j += 1) {
-          const index = i * VERTS + j;
-          if (distance[index] >= BLEND_RADIUS) continue;
-          let sum = height[index] * 2;
-          let weight = 2;
-          for (const neighbour of [index - VERTS, index + VERTS, index - 1, index + 1]) {
-            if (distance[neighbour] >= BLEND_RADIUS) continue;
-            sum += height[neighbour];
-            weight += 1;
-          }
-          smoothHeight[index] = sum / weight;
-        }
-      }
-      height.set(smoothHeight);
-    }
-    this.trailField = { distance, height, coreHeight, width };
+    const field = await buildTrailField({
+      paths: this.trailPoints,
+      heights: this.trailHeights,
+      widths: this.pathWidths,
+      bounds: this.pathBounds,
+      verts: VERTS,
+      halfSize: this.halfSize,
+      element: ELEMENT,
+      blendRadius: PATH_BLEND_RADIUS,
+      onRow: () => this._yield(),
+    });
+    this.trailField = field;
+    this.trailFieldBackend = field.backend || 'js';
   }
 
   /**
@@ -1751,37 +1605,19 @@ export class TerrainSystem {
     /* ---- baked ambient occlusion ------------------------------------
      * A heightfield has no self-shadowing, so every hollow used to read as if
      * it were on a flat plain: the sky reached into the bottom of a wash
-     * exactly as strongly as it reached the top of the ridge, and the relief
-     * only showed up where the sun happened to graze it. Darkening each vertex
-     * by how far it sits below the average of its neighbourhood is the cheap
-     * stand-in for an AO solve, and it is baked into the vertex colour, so it
-     * costs nothing per frame. Two rings: the tight one catches the ruts and
-     * bank edges, the wide one catches creek beds and the foot of a cliff.
+     * exactly as strongly as it reached the top of the ridge. Darkening each
+     * vertex by how far it sits below its neighbourhood is the cheap stand-in
+     * for an AO solve, and it is baked into the vertex colour, so it costs
+     * nothing per frame.
+     *
+     * This is the one generation pass that runs entirely in WebAssembly: the
+     * grid is copied through `TerrainCore`'s scratch buffers and the whole
+     * 24-sample-per-vertex sweep happens in `terrain-core.wasm`. The JS
+     * reference (`bakeAmbientOcclusion`) is the fallback and is asserted
+     * bit-identical to it, so a machine without wasm bakes the same colours.
      */
-    const ao = new Float32Array(VERTS * VERTS);
-    const clampIndex = (v) => (v < 0 ? 0 : v > VERTS - 1 ? VERTS - 1 : v);
-    const heightAt = (i, j) => this.heights[clampIndex(i) * VERTS + clampIndex(j)];
-    const RINGS = [
-      [2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [-2, -2], [2, -2], [-2, 2],
-      [6, 0], [-6, 0], [0, 6], [0, -6], [6, 6], [-6, -6], [6, -6], [-6, 6],
-    ];
-    for (let i = 0; i < VERTS; i += 1) {
-      for (let j = 0; j < VERTS; j += 1) {
-        const centre = this.heights[i * VERTS + j];
-        let sum = 0;
-        for (const [di, dj] of RINGS) sum += heightAt(i + di, j + dj);
-        const below = sum / RINGS.length - centre;
-        // 0.055 per metre, capped at 26 %: a 4 m wash bottom loses about a
-        // fifth of its skylight, a 1 m rut about 6 %. Capped low so the
-        // hollows get depth without the ground turning into dark blotches.
-        ao[i * VERTS + j] = Math.min(1, Math.max(1 - Math.max(0, below) * 0.055, 0.74));
-      }
-    }
-    for (let v = 0; v < VERTS * VERTS; v += 1) {
-      const k = ao[v];
-      colors[v * 3] *= k;
-      colors[v * 3 + 1] *= k;
-      colors[v * 3 + 2] *= k;
+    if (!terrainCore || !terrainCore.bakeAO(this.heights, colors, VERTS)) {
+      bakeAmbientOcclusion(this.heights, colors, VERTS);
     }
 
     // Kept for the local rut patch, which must tint and shade its vertices
@@ -1824,6 +1660,11 @@ export class TerrainSystem {
       roughnessMap: this.detailRoughnessTexture,
       roughness: 0.95,
       metalness: 0,
+      // The ground is a single sheet with no underside, and three.js renders
+      // back faces into the shadow map by default, so a casting chunk would
+      // write no depth at all. Front faces put the surface itself in the depth
+      // map, which is what a heightfield caster needs.
+      shadowSide: THREE.FrontSide,
     });
     this.material.name = 'TerrainMaterial';
 
@@ -2227,7 +2068,17 @@ export class TerrainSystem {
     this.lodStats.groundChunks = this.chunks.length;
     if (this.chunks.length) {
       const cutoff = fogFar * 1.6;
+      // Ground self-shadowing. The heightfield is the largest caster in the
+      // scene and the shadow map never saw it, so a knoll or the foot of a
+      // butte threw no shade while every pine did - the single biggest reason
+      // the relief read as painted-on. Only chunks that can reach into the
+      // sun's ~96 m shadow box cast, and the range shrinks with the governor's
+      // draw distance (rungs 3/4 pull it to ~104/71 m), so the extra depth
+      // submission stays a handful of thousand triangles at the 12.5 Hz shadow
+      // cadence and disappears on its own when a weak machine needs the time.
+      const castRange = Math.min(this.groundShadowRange ?? 140, this.viewCutoff * 0.55);
       let groundVisible = 0;
+      let groundCasters = 0;
       for (const chunk of this.chunks) {
         const sphere = chunk.geometry.boundingSphere;
         if (!sphere) continue;
@@ -2236,9 +2087,13 @@ export class TerrainSystem {
         const d = Math.sqrt(dx * dx + dz * dz) - sphere.radius;
         const show = d < cutoff;
         if (chunk.visible !== show) chunk.visible = show;
+        const cast = show && d < castRange;
+        if (chunk.castShadow !== cast) chunk.castShadow = cast;
         if (show) groundVisible += 1;
+        if (cast) groundCasters += 1;
       }
       this.lodStats.groundVisible = groundVisible;
+      this.lodStats.groundCasters = groundCasters;
     }
   }
 
@@ -2249,6 +2104,17 @@ export class TerrainSystem {
    */
   setViewDistance(distance) {
     this.viewCutoff = Math.max(120, Math.min(320, distance));
+  }
+
+  /**
+   * How far the ground itself casts shadow, in metres (0 disables ground
+   * casting entirely). The LOW tier passes 0: it renders a 1024 px shadow map
+   * for a mobile GPU, and the near-field depth submission is exactly the kind
+   * of cost it cannot absorb for a shadow nobody asked it to draw. The
+   * governor's draw distance shortens the range further on its own.
+   */
+  setGroundShadowRange(range) {
+    this.groundShadowRange = Math.max(0, Math.min(160, range));
   }
 
   async _scatter() {

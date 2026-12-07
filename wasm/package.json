@@ -1,0 +1,13 @@
+{
+  "name": "inorld-terrain-core",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Build-time toolchain for the INORLD WebAssembly terrain core. The runtime needs no dependencies: terrain-core.wasm is committed.",
+  "scripts": {
+    "build": "asc assembly/terrain-core.ts -o ../src/wasm/terrain-core.wasm -O3 --noAssert --runtime stub",
+    "check": "node ../tests/wasm-terrain.test.mjs"
+  },
+  "devDependencies": {
+    "assemblyscript": "0.27.31"
+  }
+}

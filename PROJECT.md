@@ -90,6 +90,7 @@ string when you change them, because the dev server disables caching.
 | `?test` (or `#test`, or `localStorage.INORLD_TEST=1`) | enables the surveyed proving ground, the physics bench and its HUD |
 | `?audiolab` | runs `src/audio/AudioLab.js` scripted test drive once the AudioContext unlocks |
 | `?hz=NNN` | overrides the detected display refresh rate (testing/odd panels). Values ≥ 60 only. |
+| `?nowasm` | forces the JavaScript reference for terrain generation instead of `src/wasm/terrain-core.wasm`. The world is bit-identical either way; this exists so the fallback is testable in the real build. |
 
 Detection order for test mode: query → hash → localStorage.
 
@@ -123,6 +124,7 @@ a contract.
 | `INORLD.zip` | distribution snapshot (see 2.4) |
 | `assets/audio/manifest.json` | optional sample catalogue (`sampleRate 48000`, `bitsPerSample 24`, `loops {}`, `sets {}`) |
 | `assets/audio/README.md` | recording/spec guidance for dropping real samples in |
+| `wasm/` | the WebAssembly toolchain for the terrain core: `assembly/terrain-core.ts`, its own `package.json` (AssemblyScript, build-time only) and `node_modules/` (ignored). Nothing here is needed at runtime. |
 | `PROJECT.md` | this document |
 
 ### 3.2 `src/` — game systems
@@ -134,7 +136,11 @@ a contract.
 | `DuneAtlas.js` | ~380 | the dune sea: same export shape plus `WORLD_DEF` — its landform, its absent river, its local trails, its scrub budget and its spawn |
 | `MichiganAtlas.js` | ~490 | Black River: same export shape plus `WORLD_DEF`, `POIS`, `UPGRADES`, `BRIDGES` (Mountain, Wooden and the dam), the plank haul and the power-pole winch line |
 | `Atlas.js` | ~75 | the selector every consumer imports: `MAPS`, `MAP`, `SEED`, `mapIdFromSearch()`, and the active world's `REGIONS`/`ROADS`/`WATCHTOWERS`/`GAS_STATIONS`/`SIGNS`/`POIS`/`UPGRADES`/`BRIDGES`/`WORLD_DEF`/`regionAt()`/`roadLength()` |
-| `TerrainSystem.js` | ~2597 | `mulberry32`, `makeNoise2D`, `fbm`, `BIOME`, `BIOMES`, `TerrainSystem` — heightfield, ground chunks, biome/prop scatter, LOD, collider streaming, foliage, water plane |
+| `TerrainSystem.js` | ~2900 | `BIOME`, `BIOMES`, `TerrainSystem` — heightfield, ground chunks, biome/prop scatter, LOD, collider streaming, foliage, water plane. Runs its noise, baked occlusion and trail-corridor field in `TerrainCore` when wasm is available |
+| `Noise.js` | 150 | `mulberry32`, `makeNoise2D`, `fbm`, `bakeAmbientOcclusion` — the deterministic generation maths, as the reference implementation and the runtime fallback |
+| `TrailField.js` | 155 | `hypot2`, `buildTrailFieldReference`, `buildTrailField` — the nearest-track corridor field, run in the WebAssembly core with this as the reference and fallback |
+| `TerrainCore.js` | 235 | `createTerrainCore`, `terrainCore` (top-level await): loads `src/wasm/terrain-core.wasm`, hands out wasm-backed noise streams, bakes the occlusion grid and builds the trail-corridor field through it; `null` when wasm is unavailable or `?nowasm` is set |
+| `src/wasm/terrain-core.wasm` | 5 KB | the compiled core: `initNoise`, `noise2d`, `fbm`, `bakeAO`, `buildTrailField`, scratch-buffer addresses. Committed, so the game needs no build step or runtime dependency |
 | `ProvingGround.js` | 714 | `PROVING_GROUND`, `ZONES`, `zoneById`, `zoneAt`, `shapeProvingGround`, `resolveDatum`, `spawnPoint`, `auditProvingGround`, `createProvingProps`, `createProvingBench`, `createProvingHud` |
 | `OffroadVehicle.js` | ~1260 | `PHYS_GROUPS`, `SURFACES`, `OffroadVehicle`; also re-exports `VEHICLE_TUNE`, `VEHICLE_ACCESSORIES`, `VEHICLE_GEARS` |
 | `DefenderDrivetrain.js` | 255 | `R380_FORWARD`, `R380_REVERSE`, `LT230_RATIOS`, `DRIVETRAIN_GEARS`, `DRIVETRAIN_RANGES`, `DRIVETRAIN_TIMING`, `DefenderDrivetrain` — pure R380/LT230 ratio and clutch state machine, no engine model |
@@ -152,6 +158,7 @@ a contract.
 | `MesaField.js` | ~610 | `MesaField`: terraced buttes/massifs, palm oases on the river, instanced desert scrub — the red-rock country's relief without touching the heightfield; not built for Black River |
 | `MichiganField.js` | ~560 | `MichiganField`: town, farm, mill, works, dam, the three permanent bridge decks, upgrade crates, the Old Bridge garage service and distance culling |
 | `MissionManager.js` | ~1100 | `MissionManager`: watchtower scouting, the per-world haul, timber or plank bridge reconstruction, the plank span's deck and approach colliders |
+| `SummitRun.js` | ~390 | `SummitRun`, `formatDuration`: the six-crest hill climb — heightfield summit search, ordered stages, look-only markers, local save |
 | `WinchSystem.js` | 541 | `WinchSystem`: static anchors, truck-to-truck rescue, fuel transfer |
 | `NetworkManager.js` | 1180 | `STUN_SERVERS`, `MAX_PEERS`, `makeRoomCode`, `normaliseRoomCode`, `roomCodeToPeerId`, `isPeerIdValidForRoom`, `vehicleSnapshot`, `NetworkManager` |
 | `UIManager.js` | 978 | `UIManager`: lobby DOM and its start → garage → map → play flow, legacy HUD wiring, touch controls |
@@ -445,6 +452,7 @@ preset `CUSTOM`, so the Settings panel keeps reporting what the player chose.
 | rut stamping | GPU map at a fixed cadence / decals on LOW; batches sent at 10 Hz |
 | water surface | 128² quads (32 768 triangles) instead of 200²; mirror refreshed every 90 ms (140 ms on LOW/COZY/ULTRA_LOW); grass hidden from the mirror pass |
 | fuel stations | stationary parts baked by material + shadow mode (20 meshes → ~8 per station) and hidden beyond `max(150, viewCutoff)` |
+| ground shadow casting | only chunks within `min(140, viewCutoff × 0.55)` m (≈2–6 chunks of 5 408 triangles at the 12.5 Hz shadow cadence), shrinks with ladder rungs 3/4, disabled on `LOW` (`terrain.setGroundShadowRange(0)`). `terrain.lodStats.groundCasters` |
 | netcode | state ticks 20 Hz, interpolation delay 110 ms |
 
 ---
@@ -695,9 +703,96 @@ tyre-to-ground contact instead of blooming into a soft blob. Water dims with the
 turquoise is a linear-space multiplier, so night needs a few percent, not a
 quarter, to stop the lake glowing.
 
+**Depth pass.** Three things were making the ground read as painted-on, and all
+three are paid for outside the frame loop. (1) *The ground casts shadow.* A
+heightfield is the largest caster in the scene and the shadow map never saw it,
+so a knoll or the foot of a butte threw no shade while every pine did.
+`TerrainSystem.updateLOD` gives `castShadow` to the chunks that can reach into
+the sun's 96 m box (`min(140, viewCutoff × 0.55)` m), and the material sets
+`shadowSide = FrontSide` because the ground is a single sheet with no underside
+— three renders back faces into the depth map by default, which would write
+nothing. `sun.shadow.normalBias` went 0.035 → 0.06 for the 4.9 m facet grid.
+This is the only change in the pass that touches frame time: a few thousand
+triangles of depth at the existing 12.5 Hz cadence, automatically smaller as
+the governor's draw distance falls, and zero on `LOW`. (2) *A wide occlusion
+ring.* The baked AO sampled ±2 and ±6 cells, so a valley floor 20 m below its
+rims measured level against its neighbours and received as much skylight as the
+ridge above it. A third ±14 cell (69 m) ring at 0.012/metre, capped at 18 %,
+gives landforms their own shade. Baked, free. (3) *Aerial perspective.* One fog
+colour for every heading made each ridge the same flat paste;
+`AtmosphereAndPostFX._applyAerialPerspective()` (called from `render()`, after
+`StyleDNA` has written its regional fog colour) multiplies that colour by a
+direction-dependent tint — warm and brighter into the sun, cooler away from it,
+scaled by sun intensity and killed by rain. Three multiplies per channel; the
+previous frame's tint is divided back out first so it cannot compound. No pass,
+no draw, no shader change.
+
 ---
 
 ## 9. World: atlas, terrain, props, colliders
+
+### 9.0 WebAssembly terrain core
+
+Generation's inner loops run in `src/wasm/terrain-core.wasm`, compiled from
+`wasm/assembly/terrain-core.ts` with AssemblyScript. Rebuild with
+`npm --prefix wasm install && npm --prefix wasm run build` (≈5 KB output, committed;
+the runtime never needs the toolchain).
+
+**What is in the module.** The seeded `mulberry32` → permutation table → 2D
+simplex generator, the fBm octave stack, the baked heightfield occlusion
+(16 + 8 samples per vertex), and the trail-corridor field — for every grid
+vertex, the nearest resampled waypoint leg of every trail and road, the
+inverse-distance blend of their graded heights and widths, and eight diffusion
+passes over the corridor. They are pure f64 maths over flat arrays — the
+innermost loops of a 2 km boot — and they are called through
+`TerrainCore.makeNoise()` / `TerrainCore.bakeAO()` / `TerrainCore.buildTrailField()`
+(the last wrapped by `src/TrailField.js`).
+
+**Hypotenuse is part of the contract.** The corridor search measures
+point-to-segment distance. `Math.sqrt(a*a + b*b)` is *not* `Math.hypot`: it
+overflows near 1e200 and rounds differently on about a third of the inputs this
+domain produces (749 675 of 2 000 000 sampled pairs), and a different distance
+grades a different road. `TrailField.hypot2` reimplements the engine's own
+scale-then-root algorithm, both backends call it, and
+`tests/wasm-trailfield.test.mjs` asserts it matches `Math.hypot` bit for bit —
+so the world no longer depends on which browser's `Math.hypot` is in the room.
+
+**What is deliberately not in the module.** The DOM and HUD, three.js/WebGL,
+WebAudio, WebRTC, the cannon-es solver and `OffroadVehicle`'s controller. Those
+are browser and library surfaces, not compute: drawing a frame or touching an
+element needs a JS host, and invariant 2 protects the vehicle physics.
+
+**Bit-parity is the contract.** `tests/wasm-terrain.test.mjs` asserts
+`Object.is` equality (not a tolerance) between the module and `Noise.js` for
+1 000+ noise samples per seed over five seeds, four fBm octave counts, a full
+417² heightfield and the complete baked-colour grid. `tests/wasm-trailfield.test.mjs`
+does the same for all four corridor grids (`distance`, `height`, `coreHeight`,
+`width`, 18 769 values each) over three synthetic networks — including duplicate
+waypoints, whose zero-length legs both implementations must skip — and checks
+the two refusals. Through the real build, a `?nowasm` load and a wasm load
+produce identical FNV hashes of `heights`, `biomeGrid`, `waterGrid`, `slopeGrid`
+and `meshColors` (`ce596164 / 6d84f29e / 8659e3b4 / 8f15211e / eac02f2d`). Two
+clients — one with wasm, one without — therefore agree on the ground, which is
+what invariant 11 requires.
+
+**Cost, measured** (`tests/wasm-bench.mjs`, this VM, Node 24): fBm 400 000
+samples of 4 octaves 72.5 ms → 62.1 ms (×1.17); the occlusion sweep over the
+shipped 417² grid 76.4 ms → 14.1 ms (×5.43); the corridor field over the same
+grid with an 11-path / 429-leg network 187.1 ms → 87.0 ms (×2.15); all results
+bit-identical. Measured again in the real build on the shipped valley network
+(417², 11 paths, 601 legs): 220.7 ms → 108.3 ms (×2.04), three wasm runs within
+0.6 ms of each other. The corridor sweep is the pass that scales worst in JavaScript,
+because its cost is O(vertices × legs) — a real world's network has several
+times those legs, and the whole sweep now also finishes inside one task instead
+of yielding between grid rows. The module has one import (`env.abort`, supplied
+by the loader) and no allocator use on the hot path: the occlusion grid and the
+corridor legs are copied through preallocated scratch buffers, so there is no
+`__new` per vertex and no boundary crossing inside a loop.
+
+**Failure is not fatal.** A missing, blocked, unsupported or HTTP-error module
+makes `terrainCore` `null`; `TerrainSystem` then uses the JS reference and the
+world is the same one, built more slowly (`terrain.noiseBackend` and
+`terrain.trailFieldBackend` report `'wasm'` or `'js'`).
 
 ### 9.1 Atlas (`WorldAtlas.js`)
 
@@ -1598,6 +1693,36 @@ screen. Garage toggles, room codes and `_enterGame()` are unchanged.
   EMPTY — CAMP AT A FIRE (B) OR REFUEL AT A STATION` (re-arms above 5 L). Every
   prompt names an existing key.
 
+`SummitRun` (built in `main.js` **after** `MesaField`/`MichiganField`, so its
+keep-outs can include the rock and buildings that already exist):
+- **The route** is read out of the heightfield at boot, not authored: a 22 m grid
+  is sampled once, a crest is a strict local maximum of its neighbours that
+  stands ≥ 4 m above the ground 60 m out, whose steepest 12 m spoke is ≤ 0.5
+  rise/run, that is ≥ 140 m from the spawn and outside every keep-out (mission
+  zones at 70–90 m, `WatchTowers`, `mesaField.mesaColliders` footprints at
+  `radius × 1.1 + 8`, `michiganField.sites` at 40 m). `MesaField` exposes that
+  list for exactly this reason: a summit inside a butte's collider is a stage
+  the truck can never reach.
+- **Selection** is greedy on `height + 3 × prominence`, spaced 240 m apart and
+  relaxed to 144 m / 84 m only if the country cannot seat six; the survivors are
+  then ordered **nearest-first from the spawn**, so the run is an outward journey.
+  Names are the atlas region label plus an ordinal (`Alpine Ridge summit 3`).
+- **Markers are look-only** (no colliders, no physics): a 3.6 m ring laid on the
+  crest, a pole with a pennant, a 54 m additive haze column and a 7.2 m floating
+  octahedron. Only the active stage lights its beam and beacon; the pennant
+  flutters and the beacon turns and bobs. The diamond sits just above the
+  pennant, not overhead: on a steep climb the crest is already near the top of
+  the frame.
+- **Progress**: `STAGE_RADIUS = 18 m` horizontally from the crest, stages must be
+  taken in order. The clock starts when stage 1 is reached (the drive out of the
+  garage is not part of the climb) and stops on the last crest; the best time is
+  rounded to 0.1 s. Local save `INORLD_SUMMIT_<map>` holds `{ cleared, best }`,
+  sanitised on load, `finished` derived from it; co-op is deliberately local
+  because the mission protocol carries no shared summit state.
+- The HUD's `SUMMIT` row (`getStatus()` → `{ cleared, total, finished, name,
+  distance, distanceText, best, bestText, … }`) survives `body.xh-minimal`; the
+  `NEXT SUMMIT` / `BEST` row below it is part of the full cluster.
+
 `WinchSystem`: `F` hooks the nearest cargo (teammate first, then a tree/rock/pole
 `WinchAnchor` within 18 m), `F` again releases; `E` transfers 20 L within 6 m.
 The cable is a rebuilt `CylinderGeometry` span plus hook sphere. Truck-to-truck
@@ -1762,9 +1887,18 @@ frame, so read the stats after a render or via `captureRenderStats`.
 9. **PeerJS is a classic script.** Importing it as an ES module breaks the graph;
    `window.Peer` is read lazily.
 10. **No assets required.** Textures/sounds are generated; a missing file must
-    always have a synthesiser fallback.
+    always have a synthesiser fallback. `src/wasm/terrain-core.wasm` is the one
+    optional binary, and it follows the same rule: if it is absent the JS
+    references in `Noise.js` and `TrailField.js` build the identical world, so
+    never make wasm a hard boot dependency.
 11. **Deterministic world.** Keep the seed (`20261113`) and the atlas math stable
-    or clients will disagree about terrain.
+    or clients will disagree about terrain. This now covers the wasm core too:
+    any change to `terrain-core.ts` must keep both
+    `node tests/wasm-terrain.test.mjs` and `node tests/wasm-trailfield.test.mjs`
+    bit-identical, or a wasm client and a fallback client will generate different
+    ground from the same save. Corridor distances go through
+    `TrailField.hypot2`, never plain `sqrt(a*a + b*b)`: it is not the same
+    function, and a different distance grades a different road.
 12. **Hot-loop discipline.** No allocation in the frame path where it can be
     hoisted; DOM writes only on their throttles; telemetry functions are called
     many times per frame.
@@ -1865,6 +1999,12 @@ Earlier work still in force: 150 m chunked props with distance LOD and far proxi
 catenary wires removed, poles on one side only, shadow pass throttled, water mirror
 cadence, ground chunks culled past `1.6 ×` fog, half-res bloom, physics catch-up
 capped at 3 ticks, HUD at 12.5 Hz, atmosphere fog scale 0.34.
+
+| depth pass | **the ground threw no shade**: `TerrainSystem.updateLOD` gives `castShadow` to the ground chunks that can reach into the sun's 96 m shadow box — `min(140, viewCutoff × 0.55)` m, so ~2–6 chunks of 5 408 triangles at the 12.5 Hz cadence, shrinking on its own with ladder rungs 3/4 and off entirely on `LOW` (`setGroundShadowRange(0)`) — with `shadowSide = FrontSide` (a heightfield is a single sheet, and back faces write nothing) and `sun.shadow.normalBias` 0.035 → 0.06 for the 4.9 m facets. The baked AO gained a third ±14 cell (69 m) ring at 0.012/metre capped at 18 %, so a basin 20 m below its rims loses a fifth of its skylight instead of matching the ridge above it. `_applyAerialPerspective()` tints the fog colour by heading once per frame (warm/bright into the sun, cooler away, scaled by sun intensity and damped by rain), dividing the previous frame's tint back out so it cannot compound. Verified in the browser at `?preset=HIGH`: no fatal, `shadowSide` 0, `lodStats.groundCasters` 2–6, fog hex shifts from `e2d8d6` toward the sun; a back-to-back A/B render of the same frame with `shadowMap.enabled` toggled changed 301 410 of 1 119 744 pixels (max channel delta 350, 27 % of the frame), so the pass really is shading the scene rather than compiling away. `node --check` clean on all three files. Frame rate is still **unmeasurable** in this VM (software GL, ~1 FPS at any buffer size); the added cost is the bounded shadow-pass geometry above, not a per-frame pass.
+
+| webassembly corridor | **the road network left the interpreter too**: `wasm/assembly/terrain-core.ts` gained `buildTrailField`, which replaces the O(vertices × waypoint legs) pass in `TerrainSystem._buildTrailField` — the nearest resampled leg of every trail and road, the inverse-distance blend of their graded heights and widths, and eight corridor diffusion passes — sweeping the shipped 417² grid through six boundary crossings instead of yielding between rows. The JavaScript reference moved into a new `src/TrailField.js` (fallback, or forced with `?nowasm`), and both sides now measure distance with `TrailField.hypot2`, a reimplementation of the engine's scale-then-root `Math.hypot`: plain `sqrt(a²+b²)` disagreed on 749 675 of 2 000 000 sampled pairs, and a different distance grades a different road. `tests/wasm-trailfield.test.mjs` adds 25 checks — `Object.is` equality of all four corridor grids over three synthetic networks including duplicate waypoints, hypot parity, the `1e9` sentinel, width/diffusion sanity and both refusal paths. Bench: corridor field 187.1 → 87.0 ms (×2.15) on an 11-path / 429-leg network; module 3 079 → 4 765 bytes. `terrain.trailFieldBackend` reports the active path |
+
+| webassembly core | **generation's hot loops compiled to wasm**: `wasm/assembly/terrain-core.ts` (AssemblyScript, built with `npm --prefix wasm run build` into a committed 3 KB `src/wasm/terrain-core.wasm`) now owns the seeded simplex noise, the fBm stack and the baked heightfield occlusion; `TerrainCore.makeNoise()` hands `TerrainSystem` wasm-backed streams and `bakeAO()` runs the 24-sample sweep through two preallocated scratch buffers. Bit-parity is asserted, not assumed: `tests/wasm-terrain.test.mjs` compares with `Object.is` over five seeds, four octave counts, the full 417² grid and the whole colour buffer (33 checks), and the shipped build loaded with `?nowasm` and without produces identical FNV hashes of `heights` `ce596164`, `biomeGrid` `6d84f29e`, `waterGrid` `8659e3b4`, `slopeGrid` `8f15211e` and `meshColors` `eac02f2d` (valley) and of `heights` `8d73c70b`, `biomeGrid` `3a4dccd7`, `meshColors` `520b5efd` (Black River) — `terrain.noiseBackend` reads `js` then `wasm`, no fatal, no console errors. The dune sea boots through wasm as well (`heights` `bf469f46`, 900 scrub, no fatal). `tests/wasm-bench.mjs`: fBm 62.5 → 43.6 ms per 400k samples (×1.43), occlusion 52.1 → 11.7 ms (×4.46). The DOM/HUD, WebGL, audio, networking and the vehicle controller stay in JavaScript because they are host surfaces, not compute; a missing module falls back to `Noise.js` with the same world.
 
 ---
 
