@@ -1,0 +1,21 @@
+[package]
+name = "inorld-core"
+version = "0.1.0"
+edition = "2021"
+description = "INORLD simulation core: Rapier physics world, raycast-suspension vehicle controller and the fixed-timestep loop, compiled to wasm32-unknown-unknown with raw extern \"C\" exports."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The solver is Rapier (Rust, wasm-compatible); nothing here is hand-written
+# rigid-body code. `default-features = false` drops serde and the debug
+# renderer, which would otherwise pull half of serde into the module.
+rapier3d = { version = "0.22", default-features = false, features = ["dim3", "f32"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

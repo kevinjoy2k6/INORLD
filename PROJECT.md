@@ -124,7 +124,7 @@ a contract.
 | `INORLD.zip` | distribution snapshot (see 2.4) |
 | `assets/audio/manifest.json` | optional sample catalogue (`sampleRate 48000`, `bitsPerSample 24`, `loops {}`, `sets {}`) |
 | `assets/audio/README.md` | recording/spec guidance for dropping real samples in |
-| `wasm/` | the WebAssembly toolchain for the terrain core: `assembly/terrain-core.ts`, its own `package.json` (AssemblyScript, build-time only) and `node_modules/` (ignored). Nothing here is needed at runtime. |
+| `wasm/` | the WebAssembly build trees. `assembly/terrain-core.ts` (AssemblyScript: noise, occlusion, corridor field) and `core-rust/` (Rust + Rapier: stage-1 physics/vehicle core, §9.0b), each with its own build. `wasm/package.json` drives both; `node_modules/`, `.cargo/`, `.rustup/` and `core-rust/target/` are ignored. Nothing here is needed at runtime — the compiled modules are committed. |
 | `PROJECT.md` | this document |
 
 ### 3.2 `src/` — game systems
@@ -793,6 +793,67 @@ corridor legs are copied through preallocated scratch buffers, so there is no
 makes `terrainCore` `null`; `TerrainSystem` then uses the JS reference and the
 world is the same one, built more slowly (`terrain.noiseBackend` and
 `terrain.trailFieldBackend` report `'wasm'` or `'js'`).
+
+### 9.0b Rust/Rapier simulation core (`wasm/core-rust/`)
+
+Stage 1 of the Wasm-core migration, and **not wired into the game**: the
+browser still runs `cannon-es` and `OffroadVehicle.js` exactly as before. What
+exists is a solver-backed core that builds and is tested on its own, so the
+next stage has something real to port onto rather than a scaffold.
+
+**What is in it.** `wasm/core-rust/src/lib.rs` (~560 lines) compiled with
+`cargo build --release --target wasm32-unknown-unknown` into a 728 KB module
+with **no imports** — no wasm-bindgen, no JS glue.
+
+- **Solver:** Rapier 0.22, not hand-written rigid-body code. It owns the world,
+  the heightfield collider built from the same samples the JS terrain holds,
+  the chassis body and the ray casts.
+- **Controller:** a 1:1 lift of `OffroadVehicle`'s TUNE constants and
+  `DefenderDrivetrain`'s R380/LT230 ratios — four raycast struts with
+  compression/rebound damping, the 30 Hz shaft-speed low-pass and speed clamp,
+  anti-roll coupling, the per-corner support ceiling, the 4.2 L torque curve,
+  final drive and efficiency, steering authority falling with speed, lateral
+  grip saturated at the friction circle (about the wheel's own axle line, or
+  the truck cannot steer), brake and handbrake torque, rolling resistance and
+  tyre-pressure grip scaling.
+- **Loop:** fixed 1/60 stepping with the same 3-tick cap and deliberate time
+  drop as `main.js`, input buffering, and a per-tick safety net that refuses NaN
+  and a chassis that has fallen through the world.
+- **Zero-copy bridge:** the host writes its heightfield into
+  `height_scratch_ptr()` (512² f32), calls `init_world(ptr, rows, cols, span)`,
+  then per frame `set_input(...)` → `step(dt)` → reads `state_ptr()` as a
+  `Float32Array` over linear memory: 24 header floats (translation, quaternion,
+  linear/angular velocity, forward axis, signed speed, rpm, gear, throttle,
+  steer, ticks this frame, range, friction) plus 4 wheels × 8 (contact,
+  compression, strut length, normal force, slip, spares).
+
+**Measured** (`node tests/wasm-core.test.mjs`, 26 checks, all passing; Rapier
+module, flat 129² heightfield). These are numbers, not parity claims — there is
+no comparison against the JS/Cannon build yet:
+
+| metric | value |
+|---|---|
+| settle height | 0.983 m (JS `comHeight` is 0.98) |
+| static strut compression / corner load | 126 mm / 4 288 N |
+| 5 s full throttle from rest | 13.06 m/s (47 km/h), 43.1 m travelled, 0.01 m lateral drift |
+| 100 s of stepping (6 000 ticks) | 44 ms in Node, no NaN, no trap |
+| assertions | settle, 4-wheel contact, drive, steer, brake, 12 % climb, torque curve, total ratio, low range, height query |
+
+**What is NOT done — this is not a completed migration.** The trailer and its
+joint, winch forces, prop/bridge/crate colliders, CTIS and fuel, mission state,
+the network state packing, the audio-worklet DSP, the
+`writeInputs → step → syncThree → render` host bridge, the golden-trace parity
+tuning (<5 % steady-state speed and settle drift), the browser drive test and
+the JS-footprint cutover are all still ahead. Two bugs found while building the
+first slice are recorded here because they cost real time: Rapier keeps user
+forces until `reset_forces()` (the struts compounded every tick and launched the
+truck 800 m), and `nalgebra`'s `Isometry * Vector` rotates without translating
+(every strut was cast from the world origin, so no wheel ever touched ground).
+
+**Build.** `npm --prefix wasm run build:core` (or `wasm/core-rust/build.sh`);
+needs rustup and `rustup target add wasm32-unknown-unknown`. The toolchain is
+build-time only — `wasm/core-rust/dist/inorld_core.wasm` is committed and the
+headless test reads that artifact.
 
 ### 9.1 Atlas (`WorldAtlas.js`)
 
@@ -1868,8 +1929,13 @@ frame, so read the stats after a render or via `captureRenderStats`.
    code reading `fog.far` sees the assigned number and silently draws far too much.
    `TerrainSystem.updateLOD` therefore clamps to `min(viewCutoff, fog.far ?? 320)`.
    Do not "fix" this by removing `viewCutoff`.
-2. **Never rewrite the vehicle physics controller.** Visual/builder/style changes
-   only; `OffroadVehicle.js` physics is the reference behaviour.
+2. **The vehicle controller is the reference behaviour — and now has an
+   authorised successor.** Visual/builder/style changes only in
+   `OffroadVehicle.js`; its physics is the reference the Wasm core is measured
+   against. A port is allowed only under the parity gate in §9.0b: capture a
+   golden telemetry trace from the current build first, then match steady-state
+   speed and suspension settle height within 5 % with zero NaN before the JS
+   path may be removed. Until that gate passes, the JS controller stays.
 3. **One owner per value.** Dynamic resolution belongs to `governor`
    (`optimizer.externalScaleControl` keeps the optimizer out); presets belong to
    `PerformanceOptimizer`; tiers belong to `QualityManager`.
@@ -2001,6 +2067,8 @@ cadence, ground chunks culled past `1.6 ×` fog, half-res bloom, physics catch-u
 capped at 3 ticks, HUD at 12.5 Hz, atmosphere fog scale 0.34.
 
 | depth pass | **the ground threw no shade**: `TerrainSystem.updateLOD` gives `castShadow` to the ground chunks that can reach into the sun's 96 m shadow box — `min(140, viewCutoff × 0.55)` m, so ~2–6 chunks of 5 408 triangles at the 12.5 Hz cadence, shrinking on its own with ladder rungs 3/4 and off entirely on `LOW` (`setGroundShadowRange(0)`) — with `shadowSide = FrontSide` (a heightfield is a single sheet, and back faces write nothing) and `sun.shadow.normalBias` 0.035 → 0.06 for the 4.9 m facets. The baked AO gained a third ±14 cell (69 m) ring at 0.012/metre capped at 18 %, so a basin 20 m below its rims loses a fifth of its skylight instead of matching the ridge above it. `_applyAerialPerspective()` tints the fog colour by heading once per frame (warm/bright into the sun, cooler away, scaled by sun intensity and damped by rain), dividing the previous frame's tint back out so it cannot compound. Verified in the browser at `?preset=HIGH`: no fatal, `shadowSide` 0, `lodStats.groundCasters` 2–6, fog hex shifts from `e2d8d6` toward the sun; a back-to-back A/B render of the same frame with `shadowMap.enabled` toggled changed 301 410 of 1 119 744 pixels (max channel delta 350, 27 % of the frame), so the pass really is shading the scene rather than compiling away. `node --check` clean on all three files. Frame rate is still **unmeasurable** in this VM (software GL, ~1 FPS at any buffer size); the added cost is the bounded shadow-pass geometry above, not a per-frame pass.
+
+| wasm core stage 1 | **a solver-backed core exists, standalone**: `wasm/core-rust/` builds Rapier 0.22 + a 1:1 port of the `OffroadVehicle` TUNE/drivetrain controller to a 728 KB import-free wasm module with a zero-copy state buffer and `init_world`/`set_input`/`step`/`state_ptr` ABI. `node tests/wasm-core.test.mjs` (26 checks) settles it at 0.983 m on four struts, drives 43.1 m to 47 km/h in 5 s, steers, brakes and climbs a 12 % ramp with no NaN and no trap; 6 000 ticks run in 44 ms. **It is not wired into the game** — cannon-es and `OffroadVehicle.js` still own the browser frame — and no parity trace, browser drive test, FPS delta or JS-footprint cutover has been done yet. Invariant 2 is amended to permit the port only through that parity gate |
 
 | webassembly corridor | **the road network left the interpreter too**: `wasm/assembly/terrain-core.ts` gained `buildTrailField`, which replaces the O(vertices × waypoint legs) pass in `TerrainSystem._buildTrailField` — the nearest resampled leg of every trail and road, the inverse-distance blend of their graded heights and widths, and eight corridor diffusion passes — sweeping the shipped 417² grid through six boundary crossings instead of yielding between rows. The JavaScript reference moved into a new `src/TrailField.js` (fallback, or forced with `?nowasm`), and both sides now measure distance with `TrailField.hypot2`, a reimplementation of the engine's scale-then-root `Math.hypot`: plain `sqrt(a²+b²)` disagreed on 749 675 of 2 000 000 sampled pairs, and a different distance grades a different road. `tests/wasm-trailfield.test.mjs` adds 25 checks — `Object.is` equality of all four corridor grids over three synthetic networks including duplicate waypoints, hypot parity, the `1e9` sentinel, width/diffusion sanity and both refusal paths. Bench: corridor field 187.1 → 87.0 ms (×2.15) on an 11-path / 429-leg network; module 3 079 → 4 765 bytes. `terrain.trailFieldBackend` reports the active path |
 

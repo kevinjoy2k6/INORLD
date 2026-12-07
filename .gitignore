@@ -1,2 +1,5 @@
 /freebuff-sites-build/
 wasm/node_modules/
+/.cargo/
+/.rustup/
+wasm/core-rust/target/
