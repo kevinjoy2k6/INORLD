@@ -373,6 +373,9 @@ export class MesaField {
     this.group.matrixAutoUpdate = false;
 
     this._lodMeshes = [];
+    // Footprints of every butte that got a collider, so anything placed after
+    // the rock (the summit run) can keep off ground the truck cannot reach.
+    this.mesaColliders = [];
     this.visibleChunks = 0;
     this.stoneTriangles = 0;
     this.palms = 0;
@@ -565,6 +568,8 @@ export class MesaField {
     }
 
     this.stoneTriangles = this._addSoupMeshes(soup, this._stoneMaterial, 'MesaStone', true);
+
+    this.mesaColliders = colliders;
 
     // Static colliders, generously oversized so the truck meets the talus
     // before it clips a cliff face.

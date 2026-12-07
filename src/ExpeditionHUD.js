@@ -83,6 +83,7 @@ export class ExpeditionHUD {
     toast,
     settingsUI = null,
     terrain = null,
+    summitRun = null,
   }) {
     this.optimizer = optimizer;
     this.terrain = terrain;
@@ -97,6 +98,7 @@ export class ExpeditionHUD {
     this.held = held;
     this.toast = toast || (() => {});
     this.settingsUI = settingsUI;
+    this.summitRun = summitRun;
 
     this.visible = false;
     this.pillCollapsed = false;
@@ -146,6 +148,8 @@ export class ExpeditionHUD {
           <div class="xh-squad-list" data-xh-squad></div>
           <div class="xh-mission-row"><span>WATCHTOWERS</span><b data-xh-towers>0/3</b></div>
           <div class="xh-mission-row"><span data-xh-haul-label>TIMBER</span><b data-xh-timber>0/2</b></div>
+          <div class="xh-mission-row xh-summit-row"><span>SUMMIT</span><b data-xh-summit>—</b></div>
+          <div class="xh-mission-row"><span data-xh-summit-label>NEXT SUMMIT</span><b data-xh-summit-next>—</b></div>
           <div class="xh-mission-row xh-next-row"><span data-xh-next-label>NEXT</span><b data-xh-next>—</b></div>
           <div class="xh-bearing-row" data-xh-bearing-row hidden>
             <span class="xh-bearing-dial"><i data-xh-bearing>▲</i></span>
@@ -428,6 +432,9 @@ export class ExpeditionHUD {
       towers: q('[data-xh-towers]'),
       haulLabel: q('[data-xh-haul-label]'),
       timber: q('[data-xh-timber]'),
+      summit: q('[data-xh-summit]'),
+      summitLabel: q('[data-xh-summit-label]'),
+      summitNext: q('[data-xh-summit-next]'),
       nextLabel: q('[data-xh-next-label]'),
       next: q('[data-xh-next]'),
       missionBar: q('[data-xh-mission-bar]'),
@@ -985,6 +992,20 @@ export class ExpeditionHUD {
     const missionTotal = progress.towersTotal + progress.bundlesTotal;
     const missionPct = missionTotal > 0 ? (missionDone / missionTotal) * 100 : 0;
     refs.missionBar.style.width = `${missionPct.toFixed(0)}%`;
+
+    // The summit run is a local hill climb, so it keeps its own two rows rather
+    // than folding into the expedition count the squad shares.
+    if (this.summitRun && refs.summit) {
+      const summit = this.summitRun.getStatus();
+      refs.summit.textContent = summit.finished
+        ? 'CLEARED'
+        : `${summit.cleared}/${summit.total}`;
+      refs.summit.title = summit.name ? `${summit.name} · ${summit.elevation} m` : '';
+      if (refs.summitLabel) refs.summitLabel.textContent = summit.finished ? 'BEST' : 'NEXT SUMMIT';
+      if (refs.summitNext) refs.summitNext.textContent = summit.finished
+        ? summit.bestText
+        : summit.distanceText;
+    }
 
     // Truck frame, shared by the bearing arrow and the chart: forward (0,0,1)
     // rotated by the body quaternion, without importing three.

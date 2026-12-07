@@ -325,6 +325,10 @@ export class AtmosphereAndPostFX {
     // treeline has to be two or three ridges out before the haze takes it.
     this.viewDistance = 380;
     this._sunDir = new THREE.Vector3();
+    // Aerial-perspective state: the multiplier applied to the fog colour last
+    // frame (undone before the next one is computed) and its working vectors.
+    this._aerialTint = new THREE.Vector3(1, 1, 1);
+    this._aerialForward = new THREE.Vector3();
 
     /* ---- sky ---- */
     if (this.skyDome) this.skyDome.visible = false; // replaced by the Sky shader
@@ -1284,8 +1288,56 @@ export class AtmosphereAndPostFX {
     if (this.photo.active) this._updatePhoto(dt);
   }
 
+  /**
+   * Aerial perspective.
+   *
+   * Haze is not a grey curtain: it is sky seen through kilometres of air, so
+   * looking into the sun it is bright and warm, and with the sun at your back
+   * it is dimmer and cooler. One fog colour for every heading gave every ridge
+   * the same flat paste - which is most of why the distance read as paper
+   * rather than air. Three multiplies per channel, once per frame, after
+   * StyleDNA has written its regional fog colour; no pass, no draw call, no
+   * shader change. Last frame's tint is divided back out first so the tint can
+   * never compound into a colour cast.
+   */
+  _applyAerialPerspective() {
+    const fog = this.scene.fog;
+    if (!fog || !fog.color) return;
+
+    const last = this._aerialTint;
+    if (last.x !== 1 || last.y !== 1 || last.z !== 1) {
+      fog.color.setRGB(
+        THREE.MathUtils.clamp(fog.color.r / last.x, 0, 4),
+        THREE.MathUtils.clamp(fog.color.g / last.y, 0, 4),
+        THREE.MathUtils.clamp(fog.color.b / last.z, 0, 4),
+      );
+    }
+
+    this.camera.getWorldDirection(this._aerialForward);
+    // +1 looking straight into the sun, -1 with it directly behind.
+    const toward = this._aerialForward.dot(this._sunDir);
+    // A low or dim sun colours the haze less, and a rain curtain hides the
+    // effect almost entirely - grey rain does not glow toward the light.
+    const strength =
+      THREE.MathUtils.clamp(this.sun.intensity / 2.6, 0.12, 1) * (1 - this.rainAmount * 0.65);
+    const warm = Math.max(0, toward) * strength;
+    const cool = Math.max(0, -toward) * strength;
+
+    last.set(
+      1 + 0.16 * warm - 0.07 * cool,
+      1 + 0.07 * warm - 0.01 * cool,
+      1 - 0.06 * warm + 0.09 * cool,
+    );
+    fog.color.setRGB(
+      Math.min(4, fog.color.r * last.x),
+      Math.min(4, fog.color.g * last.y),
+      Math.min(4, fog.color.b * last.z),
+    );
+  }
+
   /** Draw the scene through the composer when the tier allows it. */
   render() {
+    this._applyAerialPerspective();
     if (this.composerEnabled && !this.photo.raw) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }

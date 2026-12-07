@@ -1729,6 +1729,23 @@ body.xh-minimal #xh-pill .xh-next-row {
   font-size: 10px;
 }
 
+/* The hill climb is the game's own name: one line of it survives the minimal
+   HUD, where the expedition rows are hidden. A narrow pill must not wrap it. */
+#xh-pill .xh-summit-row {
+  gap: 8px;
+  white-space: nowrap;
+}
+
+#xh-pill .xh-summit-row b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.xh-minimal #xh-pill .xh-summit-row {
+  display: flex;
+  font-size: 10px;
+}
+
 body.xh-minimal #xh-pill {
   width: clamp(140px, 18vw, 176px);
   gap: 5px;

@@ -9,6 +9,7 @@ import { RutSystem } from './MudRutShader.js';
 import { NetworkManager, vehicleSnapshot, normaliseRoomCode } from './NetworkManager.js';
 import { WinchSystem } from './WinchSystem.js';
 import { MissionManager } from './MissionManager.js';
+import { SummitRun } from './SummitRun.js';
 import { UIManager } from './UIManager.js';
 import { AtmosphereAndPostFX } from './AtmosphereAndPostFX.js';
 import { TactileVFX } from './TactileVFX.js';
@@ -365,8 +366,11 @@ sun.shadow.camera.top = 48;
 sun.shadow.camera.bottom = -48;
 sun.shadow.camera.near = 1;
 sun.shadow.camera.far = 280;
-sun.shadow.bias = -0.0006;
-sun.shadow.normalBias = 0.035;
+sun.shadow.bias = -0.0010;
+// The ground is now a caster too (see `TerrainSystem.updateLOD`), and a 4.9 m
+// facet grid sampling its own depth map is where acne appears first. 6 cm along
+// the normal is invisible on a tyre's contact patch and enough for a slope.
+sun.shadow.normalBias = 0.06;
 scene.add(sun);
 scene.add(sun.target);
 
@@ -595,6 +599,41 @@ const michiganField = MAP.id === 'michigan'
   })
   : null;
 if (michiganField) window.__michigan = michiganField;
+
+/* ================================================================== *
+ *  The summit run — six crests read out of the heightfield, cleared
+ *  nearest-first. Built after the scenery so no crest lands inside a butte's
+ *  collider (an unreachable summit is a broken stage). Markers only: the
+ *  run adds no physics of its own.
+ * ================================================================== */
+
+const summitRun = new SummitRun({
+  terrain,
+  vehicle,
+  scene,
+  toast,
+  keepOut: [
+    ...(missionManager.watchtowers || []).map((tower) => ({
+      x: tower.pos.x,
+      z: tower.pos.z,
+      r: 70,
+    })),
+    { x: missionManager.millZone?.pos?.x, z: missionManager.millZone?.pos?.z, r: 90 },
+    { x: missionManager.bridgeZone?.pos?.x, z: missionManager.bridgeZone?.pos?.z, r: 90 },
+    ...((mesaField && mesaField.mesaColliders) || []).map((mesa) => ({
+      x: mesa.x,
+      z: mesa.z,
+      r: mesa.radius * 1.1 + 8,
+    })),
+    ...((michiganField && michiganField.sites) || []).map((site) => ({
+      x: site.x,
+      z: site.z,
+      r: 40,
+    })),
+  ].filter((keep) => Number.isFinite(keep.x) && Number.isFinite(keep.z)),
+});
+window.__summitRun = summitRun;
+
 setBootProgress(0.74, 'FINISHING FORESTS & LANDMARKS');
 
 // Wire the cross-references so state-change notifications flow.
@@ -887,6 +926,7 @@ const expeditionHUD = new ExpeditionHUD({
   toast,
   settingsUI,
   terrain,
+  summitRun,
 });
 
 setBootProgress(0.9, 'PREPARING HIGH-RESOLUTION TARGETS');
@@ -1336,6 +1376,9 @@ quality.onChange((settings) => {
   scene.fog.far = settings.fogFar;
   world.solver.iterations = settings.solverIterations;
   terrain.setAnisotropy(settings.anisotropy);
+  // Ground self-shadowing is a near-field depth-pass cost, so the weakest tier
+  // does not pay it (see TerrainSystem.setGroundShadowRange).
+  terrain.setGroundShadowRange(settings.id === 'LOW' ? 0 : 140);
   rutSystem.setQuality(settings);
 
   if (hud.quality) hud.quality.textContent = settings.label;
@@ -1715,6 +1758,7 @@ function frame(now) {
   // NetworkManager.update.
   winchSystem.update(dt, now);
   missionManager.update(dt, now);
+  summitRun.update(dt, now);
 
   // Rescue beacon rides above our truck, bobbing while the ping is active.
   // (vehicle.helpPingActive is also sent in every state tick.)
@@ -2154,7 +2198,7 @@ window.__game = {
   scene, camera, renderer, world, vehicle, trailer, quality, cameraController,
   terrain, rutSystem, networkManager, winchSystem, missionManager, ui,
   atmosphere, tactile, audio,
-  optimizer, settingsUI, expeditionHUD,
+  optimizer, settingsUI, expeditionHUD, summitRun,
   test: provingBench, testHud: provingHud, provingGround: TEST_MODE ? PROVING_GROUND : null,
   landmarks, pointsOfInterest, styleDNA, regionAt, waterSystem, styleOverhaul, overlandStyle,
 };
