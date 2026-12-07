@@ -89,6 +89,21 @@ export const SURFACES = {
   },
 };
 
+/*
+ * Deepest groove each surface can hold, in metres. Kept in step with
+ * RUT_LIMITS in MudRutShader: the wheel may sink to the floor of the track it
+ * cut, never below the ground the shader draws.
+ */
+const RUT_DEPTH_MAX = {
+  mud: 0.28,
+  water: 0.24,
+  sand: 0.15,
+  snow: 0.15,
+  hardpack: 0.06,
+  grass: 0.06,
+  rock: 0.015,
+};
+
 /* ------------------------------------------------------------------ *
  *  Engine torque curve — a 4.2 L turbo-diesel, interpolated linearly
  *  between measured points rather than fitted to a formula.
@@ -742,9 +757,13 @@ export class OffroadVehicle {
     const down = new CANNON.Vec3(-up.x, -up.y, -up.z);
 
     const effRadius = this._effRadius();
-    const rayLength = TUNE.restLength + TUNE.maxDroop + effRadius + 0.06;
+    // The ray has to reach the floor of a full-depth groove as well as rest
+    // suspension, or a wheel crossing a bog trench finds no ground and the
+    // truck is treated as airborne over a hole it is visibly sitting in.
+    const rayLength = TUNE.restLength + TUNE.maxDroop + effRadius + TUNE.rutDepthMetres + 0.06;
     const minLen = TUNE.restLength - TUNE.maxCompression;
-    const maxLen = TUNE.restLength + TUNE.maxDroop;
+    const maxDroopLen = TUNE.restLength + TUNE.maxDroop;
+    const maxLen = maxDroopLen + TUNE.rutDepthMetres;
     const refLoad = (TUNE.chassisMass * 9.82) / 4;
     const refPatch = refLoad / (TUNE.tireRefPsi * 6894.76);
     const patchArea = refPatch * (TUNE.tireRefPsi / this.psi);
@@ -814,7 +833,7 @@ export class OffroadVehicle {
         }
 
         this.grounded[i] = false;
-        this.suspLen[i] = maxLen;
+        this.suspLen[i] = maxDroopLen;
         this.comp[i] = -TUNE.maxDroop;
         this.springForce[i] = 0;
         this.load[i] = 0;
@@ -851,12 +870,16 @@ export class OffroadVehicle {
       if (this.rutSampler) {
         this.rutSampler(result.hitPointWorld.x, result.hitPointWorld.z, this._rutSample);
         if (this._rutSample.found) {
-          rutFloor = Math.min(
-            this._rutSample.depth * TUNE.rutDepthMetres,
-            surface.sinkage * 1.2,
-          );
+          // The grid depth is the same displacement the ground mesh was pulled
+          // down by (already capped per surface when it was stamped), so the
+          // tyre rides the floor it cut instead of hovering over it.
+          rutFloor = this._rutSample.depth * TUNE.rutDepthMetres;
         }
       }
+
+      // A wheel rolling into an existing groove drops to its floor at once;
+      // easing down over a few frames is what left it hanging in the air.
+      if (rutFloor > this.sink[i]) this.sink[i] = rutFloor;
 
       /* --- soft soil sinkage, reduced by speed --- */
       if (surface.sinkage <= 0) {
@@ -870,9 +893,11 @@ export class OffroadVehicle {
         // ground the tyre has to reach.
         const target = Math.max(rutFloor, Math.min(
           surface.sinkage * 1.6,
+          RUT_DEPTH_MAX[surface.key] ?? 0.06,
           surface.sinkage * (1 - 0.55 * this.deflation) * loaded * dig * planing,
         ));
         this.sink[i] += (target - this.sink[i]) * Math.min(1, dt * 2.4);
+        if (rutFloor > this.sink[i]) this.sink[i] = rutFloor;
       }
 
       /* --- strut length from the ray, sinking the wheel into soft ground --- */

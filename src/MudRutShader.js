@@ -15,14 +15,14 @@ import * as THREE from 'three';
  *   a 5 m triangle.
  *
  *   Every grounded tyre stamps a contact dish plus the soil lip pushed up
- *   around it, max-blended so ruts accumulate but never saturate. The lip is
- *   loose soil and slumps back within about half a minute; the pressed groove
- *   sets much longer. Width follows tyre pressure: a deflated tyre spreads its
- *   load and leaves a wider track than a hard one. The map is sampled by the
- *   terrain shaders to sink the tread, raise the soil and shade the result.
- *   The same stamps write a coarse CPU grid that the vehicle reads per wheel,
- *   so ruts pull, roll and carry the truck, and that grid ages out with the
- *   map so handling never reacts to a groove the ground has lost.
+ *   around it, max-blended so ruts accumulate but never saturate, and every
+ *   stamp also writes a persistent 0.25 m world grid. That grid is the source
+ *   of truth: the map is repainted from it when the window scrolls, so a track
+ *   is still there when you drive back, and the vehicle reads it per wheel so
+ *   the tyres sit on the floor they cut instead of hovering over it. Width
+ *   follows tyre pressure: a deflated tyre spreads its load and leaves a wider
+ *   track than a hard one. Depth is capped per surface so coarse ground never
+ *   folds into canyons.
  *
  * LOW
  *   No render target, no patch: quads are laid along each tyre's path, with
@@ -33,22 +33,45 @@ const MAX_STAMP_DEPTH = 0.34;
 // World metres per texel. The window is sized from this, so a bigger target
 // covers more ground at the same detail rather than adding any.
 const TEXELS_PER_METRE = 8;
+// How high the pushed-up soil may stand, as a fraction of the groove depth.
+const LIP_SCALE = 0.3;
 // Footprint of one contact stamp, in metres. Wider than the 0.4 m tread so the
 // soft shoulder shows, narrow enough that the two wheel paths stay two paths
 // (the track is 1.72 m wide).
 const STAMP_LENGTH = 1.5;
 const STAMP_WIDTH_PER_TIRE = 2.6;
-// Tracks fade back in over roughly DECAY_HALF_LIFE seconds. The lip is loose,
-// thrown-up soil and slumps long before the pressed floor of the groove does;
-// compacted snow sets hardest and lingers.
-const DECAY_INTERVAL = 8;
-const DECAY_HALF_LIFE = 95;
-const LIP_HALF_LIFE = 28;
-const SNOW_HALF_LIFE = 150;
-const CELL_PRUNE_INTERVAL = 2; // seconds between handling-grid prune/decay steps
-// CPU rut grid for handling feedback.
-const RUT_CELL = 1.5;
-const RUT_PRUNE_RADIUS = 55;
+// How deep each surface may be pressed, and how high its shoulder may stand, in
+// metres. This is the ceiling that keeps a coarse ground mesh from folding into
+// canyons: saturated bog takes the deepest groove, rock barely scuffs.
+const RUT_LIMITS = {
+  mud: { depth: 0.28, berm: 0.09 },
+  water: { depth: 0.24, berm: 0.07 },
+  sand: { depth: 0.15, berm: 0.06 },
+  snow: { depth: 0.15, berm: 0.05 },
+  hardpack: { depth: 0.06, berm: 0.025 },
+  grass: { depth: 0.06, berm: 0.025 },
+  rock: { depth: 0.015, berm: 0.005 },
+};
+// Persistent world grid: 32 m tiles of 0.25 m cells, allocated only where soil
+// was actually pressed. This is the single source of truth for the picture and
+// for the handling, so a track is still there when you drive back to it.
+const TILE_SIZE = 32;
+const TILE_CELL = 0.25;
+const TILE_RES = TILE_SIZE / TILE_CELL; // 128
+const TILE_LIMIT = 256; // 16 MB of tile data
+// Stamps follow the wheel's swept path, so creeping and cruising lay the same
+// continuous track instead of a crater at one end and gaps at the other.
+const SWEEP_STEP = 0.4; // metres between stamps along the path
+const SWEEP_MIN = 0.06; // metres of travel before a stamp is worth drawing
+
+function smoothstep(edge0, edge1, x) {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function clamp01(value) {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
 // How much mud is carried onto hard ground, how fast it falls off.
 const CARRY_FADE = 0.97;
 const CARRY_STAMP_RATE = 18; // Hz, the rate CARRY_FADE is tuned against
@@ -112,10 +135,11 @@ const COPY_FRAGMENT = /* glsl */ `
   }
 `;
 
-const DECAY_FRAGMENT = /* glsl */ `
-  uniform vec4 uK;
+const TILE_FRAGMENT = /* glsl */ `
+  varying vec2 vUv;
+  uniform sampler2D uTile;
   void main() {
-    gl_FragColor = uK;
+    gl_FragColor = texture2D(uTile, vUv);
   }
 `;
 
@@ -241,8 +265,6 @@ export class RutSystem {
 
     this.mode = 'off';
     this.rtSize = 0;
-    this.accumulator = 0;
-    this.stampInterval = 0.055;
 
     this.windowSize = 2048 / TEXELS_PER_METRE;
     this.origin = new THREE.Vector2(-this.windowSize * 0.5, -this.windowSize * 0.5);
@@ -258,7 +280,6 @@ export class RutSystem {
     this.rt = null;
     this.scratch = null;
     this.copyMaterial = null;
-    this.decayMaterial = null;
     this.fullScene = null;
     this.fullCamera = null;
     this.fullMesh = null;
@@ -268,17 +289,20 @@ export class RutSystem {
     this._outbox = [];
     this.remoteTrail = null;
 
-    /* CPU rut grid: coarse, cheap, and what the suspension actually feels. */
-    this.cells = new Map();
-    this._pruneTimer = 0;
+    /* Persistent world grid: the one record of where the soil was pressed.
+     * Handling samples it per wheel and the render target is repainted from
+     * it, so leaving an area and coming back restores its ruts exactly. */
+    this.tiles = new Map();
+    this._tileClock = 0;
+    this._cellRef = { tile: null, o: 0 };
     this._sample = { x: 0, z: 0, depth: 0, lip: 0, found: false };
     this.sampleRut = this.sampleRut.bind(this);
 
     /* Per-wheel bookkeeping for carry-out tracks and stamp throttling. */
     this._carried = new Float32Array(4);
     this._lastPos = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    this._lastValid = [false, false, false, false];
     this._stampCursor = 0;
-    this.decayTimer = 0;
 
     /* Local high-resolution deformation patch. */
     this.patchMesh = null;
@@ -294,9 +318,12 @@ export class RutSystem {
       uRutSize: { value: this.windowSize },
       uRutDepth: { value: MAX_STAMP_DEPTH },
       uRutEnabled: { value: 0 },
+      // One map texel in UV units; vertex displacement blurs with it so the
+      // coarse mesh never turns a single sharp texel into a spike.
+      uRutTexel: { value: 1 / 2048 },
       // How far the displaced soil is allowed to rise, as a fraction of the
       // rut depth. Small: a lip, not a berm.
-      uRutLip: { value: 0.3 },
+      uRutLip: { value: LIP_SCALE },
       // The patch owns deformation near the truck; the coarse terrain takes it
       // back outside uRutPatchOuter.
       uRutPatchCenter: { value: new THREE.Vector2(0, 0) },
@@ -328,6 +355,7 @@ export class RutSystem {
       shader.uniforms.uRutSize = this.uniforms.uRutSize;
       shader.uniforms.uRutDepth = this.uniforms.uRutDepth;
       shader.uniforms.uRutEnabled = this.uniforms.uRutEnabled;
+      shader.uniforms.uRutTexel = this.uniforms.uRutTexel;
       shader.uniforms.uRutLip = this.uniforms.uRutLip;
       shader.uniforms.uRutPatchCenter = this.uniforms.uRutPatchCenter;
       shader.uniforms.uRutPatchRadius = this.uniforms.uRutPatchRadius;
@@ -343,6 +371,7 @@ export class RutSystem {
            uniform float uRutSize;
            uniform float uRutDepth;
            uniform float uRutEnabled;
+           uniform float uRutTexel;
            uniform float uRutLip;
            uniform vec2 uRutPatchCenter;
            uniform float uRutPatchRadius;
@@ -355,13 +384,37 @@ export class RutSystem {
            vRutWorld = rutWorld;
            vec2 rutUv = (rutWorld.xz - uRutOrigin) / uRutSize;
            rutUv.y = 1.0 - rutUv.y;
-           vec4 rutSample = texture2D(uRutMap, rutUv);
-           float rutMask = step(0.0, rutUv.x) * step(rutUv.x, 1.0)
-                         * step(0.0, rutUv.y) * step(rutUv.y, 1.0);
+           // A vertex sits on a coarse triangle, so one sharp texel under it is
+           // a spike in the mesh. Blur the displacement with a five-tap cross:
+           // a couple of texels on the dense patch, a wider metre-scale kernel
+           // on the coarse terrain, and let the fragment shader keep the crisp
+           // tread edges.
+           #ifdef RUT_PATCH
+             float rutBlur = uRutTexel * 2.0;
+           #else
+             float rutBlur = uRutTexel * 8.0;
+           #endif
+           vec4 rutSample = texture2D(uRutMap, rutUv) * 0.4
+             + texture2D(uRutMap, rutUv + vec2(rutBlur, 0.0)) * 0.15
+             + texture2D(uRutMap, rutUv - vec2(rutBlur, 0.0)) * 0.15
+             + texture2D(uRutMap, rutUv + vec2(0.0, rutBlur)) * 0.15
+             + texture2D(uRutMap, rutUv - vec2(0.0, rutBlur)) * 0.15;
+           // The window is square, so fade over its last few metres rather than
+           // cutting the ground off at the boundary.
+           float rutEdge = min(min(rutUv.x, 1.0 - rutUv.x),
+                               min(rutUv.y, 1.0 - rutUv.y)) * uRutSize;
+           float rutMask = smoothstep(0.0, 4.0, rutEdge);
+           // The far coarse mesh carries only a shallow read of the track; the
+           // dense patch owns the real depth around the truck.
+           #ifdef RUT_PATCH
+             float rutAmp = 1.0;
+           #else
+             float rutAmp = 0.45;
+           #endif
            // Soft deformation: the tread sinks, the displaced soil beside it
            // rises, and both fade out with the same smooth mask.
-           float rutSink = rutSample.r * uRutDepth * rutMask * uRutEnabled;
-           float rutRise = rutSample.a * uRutDepth * uRutLip * rutMask * uRutEnabled;
+           float rutSink = rutSample.r * uRutDepth * rutMask * uRutEnabled * rutAmp;
+           float rutRise = rutSample.a * uRutDepth * uRutLip * rutMask * uRutEnabled * rutAmp;
            float rutPatchDist = max(abs(rutWorld.x - uRutPatchCenter.x),
                                     abs(rutWorld.z - uRutPatchCenter.y));
            #ifdef RUT_PATCH
@@ -731,25 +784,12 @@ export class RutSystem {
       depthWrite: false,
       transparent: false,
     });
-    this.decayMaterial = new THREE.ShaderMaterial({
-      vertexShader: QUAD_VERTEX,
-      fragmentShader: DECAY_FRAGMENT,
-      uniforms: { uK: { value: new THREE.Vector4(1, 1, 1, 1) } },
-      depthTest: false,
-      depthWrite: false,
-      transparent: true,
-      blending: THREE.CustomBlending,
-      blendEquation: THREE.AddEquation,
-      blendSrc: THREE.ZeroFactor,
-      blendDst: THREE.SrcColorFactor,
-      blendEquationAlpha: THREE.AddEquation,
-      blendSrcAlpha: THREE.ZeroFactor,
-      blendDstAlpha: THREE.SrcAlphaFactor,
-    });
     this.fullMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.copyMaterial);
     this.fullMesh.frustumCulled = false;
     this.fullScene.add(this.fullMesh);
 
+    this._createRepaint();
+    this.uniforms.uRutTexel.value = 1 / size;
     this._clearRenderTarget();
     this.uniforms.uRutMap.value = this.rt.texture;
     this._updateStampCamera();
@@ -780,13 +820,20 @@ export class RutSystem {
       this.stamps[0].geometry.dispose();
     }
     if (this.copyMaterial) this.copyMaterial.dispose();
-    if (this.decayMaterial) this.decayMaterial.dispose();
     if (this.fullMesh) this.fullMesh.geometry.dispose();
+    if (this.tileMesh) {
+      this.tileMesh.geometry.dispose();
+      this.tileMaterial.dispose();
+      this.tileTexture.dispose();
+      this.tileMesh = null;
+      this.tileMaterial = null;
+      this.tileTexture = null;
+      this.repaintScene = null;
+    }
     this.rt = null;
     this.scratch = null;
     this.stamps = null;
     this.copyMaterial = null;
-    this.decayMaterial = null;
     this.fullMesh = null;
     this.uniforms.uRutMap.value = null;
     this._windowReady = false;
@@ -851,12 +898,14 @@ export class RutSystem {
     if (!first && !teleport && Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) return;
 
     if (!first && !teleport) this._shiftWindow(dx, dz);
-    if (first || teleport) this.cells.clear();
 
     this.origin.set(nx, nz);
     this._windowReady = true;
     this._updateStampCamera();
     if (first || teleport) this._clearRenderTarget();
+    // The map is a view of the world grid, not the record: repaint every tile
+    // in range so ruts return exactly as deep as they were left.
+    this._paintTiles();
   }
 
   _shiftWindow(dx, dz) {
@@ -890,31 +939,94 @@ export class RutSystem {
     this.uniforms.uRutMap.value = this.rt.texture;
   }
 
-  /** Slow slump: scale each channel down by its own rate every few seconds. */
-  _decay(dt) {
-    if (!this.rt || this.rtSize === 0 || !this.decayMaterial) return;
-    this.decayTimer += dt;
-    if (this.decayTimer < DECAY_INTERVAL) return;
-    this.decayTimer = 0;
+  /* ---------------- world grid -> map ---------------- */
 
-    const k = Math.pow(0.5, DECAY_INTERVAL / DECAY_HALF_LIFE);
-    const kLip = Math.pow(0.5, DECAY_INTERVAL / LIP_HALF_LIFE);
-    const kSnow = Math.pow(0.5, DECAY_INTERVAL / SNOW_HALF_LIFE);
+  /**
+   * One reusable RGBA tile texture and a world-space quad to blit it with.
+   * Repainting is a handful of draws on the rare frames the window scrolls,
+   * never a per-frame cost.
+   */
+  _createRepaint() {
+    if (this.tileMesh) return;
+    this.tileTexture = new THREE.DataTexture(
+      new Uint8Array(TILE_RES * TILE_RES * 4),
+      TILE_RES,
+      TILE_RES,
+      THREE.RGBAFormat,
+    );
+    this.tileTexture.minFilter = THREE.LinearFilter;
+    this.tileTexture.magFilter = THREE.LinearFilter;
+    this.tileTexture.colorSpace = THREE.NoColorSpace;
+    this.tileTexture.needsUpdate = true;
+
+    this.tileMaterial = new THREE.ShaderMaterial({
+      vertexShader: STAMP_VERTEX,
+      fragmentShader: TILE_FRAGMENT,
+      uniforms: { uTile: { value: this.tileTexture } },
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.MaxEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      blendEquationAlpha: THREE.MaxEquation,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneFactor,
+    });
+
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(TILE_SIZE, TILE_SIZE), this.tileMaterial);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    this.tileMesh = mesh;
+    this.repaintScene = new THREE.Scene();
+    this.repaintScene.add(mesh);
+  }
+
+  /** Blit every grid tile that overlaps the current window back into the map. */
+  _paintTiles() {
+    if (!this.rt || !this.tileMesh || this.tiles.size === 0) return;
+
     const renderer = this.renderer;
     const previousTarget = renderer.getRenderTarget();
     const previousAutoClear = renderer.autoClear;
     const previousScissor = renderer.getScissorTest();
 
-    // r = groove depth, g = mud/wetness, b = snow, a = pushed-up lip.
-    this.decayMaterial.uniforms.uK.value.set(k, k, kSnow, kLip);
-    this.fullMesh.material = this.decayMaterial;
-    renderer.setScissorTest(false);
-    renderer.autoClear = false;
     renderer.setRenderTarget(this.rt);
-    renderer.render(this.fullScene, this.fullCamera);
-    renderer.setRenderTarget(previousTarget);
-    renderer.autoClear = previousAutoClear;
+    renderer.autoClear = false;
+    renderer.setScissorTest(true);
+    this.tileMesh.visible = true;
+
+    const firstX = Math.floor(this.origin.x / TILE_SIZE);
+    const lastX = Math.floor((this.origin.x + this.windowSize - 1e-6) / TILE_SIZE);
+    const firstZ = Math.floor(this.origin.y / TILE_SIZE);
+    const lastZ = Math.floor((this.origin.y + this.windowSize - 1e-6) / TILE_SIZE);
+
+    for (let tz = firstZ; tz <= lastZ; tz += 1) {
+      for (let tx = firstX; tx <= lastX; tx += 1) {
+        const tile = this.tiles.get(this._tileKey(tx, tz));
+        if (!tile) continue;
+        this._paintTile(tile);
+      }
+    }
+
+    this.tileMesh.visible = false;
     renderer.setScissorTest(previousScissor);
+    renderer.autoClear = previousAutoClear;
+    renderer.setRenderTarget(previousTarget);
+    this.uniforms.uRutMap.value = this.rt.texture;
+  }
+
+  _paintTile(tile) {
+    this.tileTexture.image.data.set(tile.data);
+    this.tileTexture.needsUpdate = true;
+    const cx = (tile.cx + 0.5) * TILE_SIZE;
+    const cz = (tile.cz + 0.5) * TILE_SIZE;
+    this.tileMesh.position.set(cx, 0.05, cz);
+    this.tileMesh.updateMatrixWorld(true);
+    this._scissorWorld(cx, cz, TILE_SIZE * 0.5 + 0.5);
+    this.renderer.render(this.repaintScene, this.stampCamera);
   }
 
   /* ---------------- ribbon fallback ---------------- */
@@ -959,7 +1071,6 @@ export class RutSystem {
     const position = vehicle.group.position;
     this._followWindow(vehicle);
     this._updatePatch(position.x, position.z);
-    this._decay(dt);
 
     /* ---- carry-out tracks: mud leaves the pit on the tyres ---- */
     const carryStep = Math.min(dt, 0.1) * CARRY_STAMP_RATE;
@@ -971,10 +1082,6 @@ export class RutSystem {
         this._carried[i] *= Math.pow(CARRY_FADE, carryStep);
       }
     }
-
-    this.accumulator += dt;
-    if (this.accumulator < this.stampInterval) return;
-    this.accumulator = 0;
 
     const quaternion = vehicle.group.quaternion;
     const forward = this._tmpVec.set(0, 0, 1).applyQuaternion(quaternion);
@@ -995,7 +1102,10 @@ export class RutSystem {
     for (let i = 0; i < 4; i += 1) {
       const sink = vehicle.sink[i];
       const carried = this._carried[i];
-      if (!vehicle.grounded[i] || (sink < 0.004 && carried < 0.06)) continue;
+      if (!vehicle.grounded[i] || (sink < 0.004 && carried < 0.06)) {
+        this._lastValid[i] = false;
+        continue;
+      }
 
       const surface = vehicle.wheelSurface[i];
       const key = surface ? surface.key : 'hardpack';
@@ -1008,21 +1118,42 @@ export class RutSystem {
       if (channel === null) continue;
 
       this._contactGround(vehicle, i, ground);
-      // Do not re-stamp a stationary tyre every interval.
-      if (this._lastPos[i].distanceToSquared(ground) < 0.0025 && carried < 0.06) continue;
+      const last = this._lastPos[i];
+      if (!this._lastValid[i]) {
+        last.copy(ground);
+        this._lastValid[i] = true;
+        continue;
+      }
 
-      this._stampAt(
-        ground.x,
-        ground.y + 0.02,
-        ground.z,
-        yaw,
-        this._stampWidth(key, vehicle.tireWidth, vehicle.deflation),
-        channel,
-        i % 2 === 0 ? -1 : 1,
-        key,
-      );
+      const travel = Math.hypot(ground.x - last.x, ground.z - last.z);
+      if (travel > 2.5) {
+        // Respawn or teleport: start a fresh path instead of smearing one.
+        last.copy(ground);
+        continue;
+      }
+      if (travel < SWEEP_MIN) continue;
+
+      // Sweep the ground the tyre actually covered since the last frame. Time
+      // no longer decides how much is stamped, so 1 km/h and 60 km/h lay the
+      // same continuous track and standing still cannot dig a crater.
+      const width = this._stampWidth(key, vehicle.tireWidth, vehicle.deflation);
+      const side = i % 2 === 0 ? -1 : 1;
+      const steps = Math.min(8, Math.max(1, Math.ceil(travel / SWEEP_STEP)));
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps;
+        this._stampAt(
+          last.x + (ground.x - last.x) * t,
+          ground.y + 0.02,
+          last.z + (ground.z - last.z) * t,
+          yaw,
+          width,
+          channel,
+          side,
+          key,
+        );
+      }
       this._recordStamp(ground, sink, yaw, key);
-      this._lastPos[i].copy(ground);
+      last.copy(ground);
       stamped = true;
     }
 
@@ -1031,13 +1162,6 @@ export class RutSystem {
     renderer.setRenderTarget(previousTarget);
 
     if (stamped) this.uniforms.uRutMap.value = this.rt.texture;
-
-    /* ---- prune the CPU grid so a long session cannot grow it forever ---- */
-    this._pruneTimer += this.stampInterval;
-    if (this._pruneTimer > 2) {
-      this._pruneTimer = 0;
-      this._pruneCells(position.x, position.z);
-    }
   }
 
   /** Draw one stamp into the map and feed the CPU grid under it. */
@@ -1054,10 +1178,10 @@ export class RutSystem {
     stamp.material.uniforms.uSide.value = side;
     stamp.material.uniforms.uLugs.value = key === 'mud' ? 1 : key === 'sand' ? 0.7 : key === 'snow' ? 0.45 : 0;
 
-    this._scissorToStamp(stamp);
+    this._scissorWorld(x, z, 0.5 * Math.max(width, STAMP_LENGTH) + 0.35);
     this.renderer.render(this.stampScene, this.stampCamera);
     // uChannel is a Vector4: x = dish depth, w = lip.
-    this._writeCell(x, z, channel.x, channel.w);
+    this._stampTiles(x, z, yaw, width, channel, side, key);
   }
 
   _stampWidth(key, tireWidth, deflation = 0) {
@@ -1071,135 +1195,211 @@ export class RutSystem {
 
   _channelFor(key, sink) {
     // Linear, so a groove is as deep as the wheel actually sank (mud and water
-    // at face value, sand and snow compacting back a little). The tyre then
-    // sits on the floor it drew instead of the shader inventing its own depth.
-    // Readability of shallow scuffs comes from the colour boost in the terrain
-    // shader rather than from exaggerating their depth.
-    const depth = Math.min(1, Math.max(0, sink) / MAX_STAMP_DEPTH);
+    // at face value, sand and snow compacting back a little) up to the surface's
+    // own ceiling. The tyre then sits on the floor it drew instead of the
+    // shader inventing its own depth.
+    const limit = RUT_LIMITS[key] || RUT_LIMITS.hardpack;
+    const depth = Math.min(limit.depth / MAX_STAMP_DEPTH, Math.max(0, sink) / MAX_STAMP_DEPTH);
+    const berm = (fraction) => Math.min(
+      limit.berm / (MAX_STAMP_DEPTH * LIP_SCALE),
+      depth * fraction,
+    );
     // The lip is the displaced-soil half of the deformation. Wet, loose ground
     // throws a real shoulder; hardpack only scuffs, and snow compacts in place.
     switch (key) {
       case 'mud':
-        return this._channel.set(depth, 1, 0, depth * 0.85);
+        return this._channel.set(depth, 1, 0, berm(0.85));
       case 'snow':
-        return this._channel.set(depth * 0.8, 0, 1, depth * 0.3);
+        return this._channel.set(depth * 0.8, 0, 1, berm(0.3));
       case 'sand':
-        return this._channel.set(depth * 0.7, 0.35, 0, depth * 0.65);
+        return this._channel.set(depth * 0.7, 0.35, 0, berm(0.65));
       case 'water':
-        return this._channel.set(depth * 0.6, 0.8, 0, depth * 0.7);
+        return this._channel.set(depth * 0.6, 0.8, 0, berm(0.7));
       default:
-        return depth > 0.02 ? this._channel.set(depth * 0.8, 0.12, 0, depth * 0.25) : null;
+        return depth > 0.004 ? this._channel.set(depth * 0.8, 0.12, 0, berm(0.25)) : null;
     }
   }
 
   /* ---------------- CPU rut grid ---------------- */
 
-  _cellKey(cx, cz) {
+  /* ---------------- persistent world grid ---------------- */
+
+  _tileKey(cx, cz) {
     return `${cx}:${cz}`;
   }
 
-  /**
-   * Remember where the ground was actually pressed, as a coarse grid of depth,
-   * lip height and the centroid of the groove. The vehicle reads it back per
-   * wheel so ruts steer and roll the truck.
-   */
-  _writeCell(x, z, depthNorm, lipNorm) {
-    if (!(depthNorm > 0.01)) return;
-    const cs = RUT_CELL;
-    const cx = Math.floor(x / cs);
-    const cz = Math.floor(z / cs);
-    const key = this._cellKey(cx, cz);
-    let cell = this.cells.get(key);
-    if (!cell) {
-      cell = { d: 0, l: 0, sx: 0, sz: 0, w: 0 };
-      this.cells.set(key, cell);
+  /** Fetch (and, when stamping, allocate) the 32 m tile that owns a cell. */
+  _tile(cx, cz, create = false) {
+    const key = this._tileKey(cx, cz);
+    let tile = this.tiles.get(key);
+    if (tile) {
+      tile.used = ++this._tileClock;
+      return tile;
     }
-    if (depthNorm > cell.d) cell.d = depthNorm;
-    if (lipNorm > cell.l) cell.l = lipNorm;
-    const weight = Math.max(0.05, depthNorm);
-    cell.sx += x * weight;
-    cell.sz += z * weight;
-    cell.w += weight;
+    if (!create) return null;
+    if (this.tiles.size >= TILE_LIMIT) this._evictTile();
+    tile = {
+      cx,
+      cz,
+      // r = groove depth, g = wetness, b = snow, a = pushed-up soil, all 0-255.
+      data: new Uint8Array(TILE_RES * TILE_RES * 4),
+      used: ++this._tileClock,
+    };
+    this.tiles.set(key, tile);
+    return tile;
   }
 
-  _pruneCells(x, z) {
-    const limit = RUT_PRUNE_RADIUS * RUT_PRUNE_RADIUS;
-    // Handling must forget a track at the same rate as the picture, or the
-    // truck keeps reacting to a groove the ground has already slumped back
-    // over. Same half-lives, stepped at the prune interval.
-    const kDepth = Math.pow(0.5, CELL_PRUNE_INTERVAL / DECAY_HALF_LIFE);
-    const kLip = Math.pow(0.5, CELL_PRUNE_INTERVAL / LIP_HALF_LIFE);
-    for (const [key, cell] of this.cells) {
-      cell.d *= kDepth;
-      cell.l *= kLip;
-      if (cell.w <= 0 || cell.d < 0.02) {
-        this.cells.delete(key);
-        continue;
+  /** Drop the least recently driven tile once the budget is reached. */
+  _evictTile() {
+    let oldestKey = null;
+    let oldest = Infinity;
+    for (const [key, tile] of this.tiles) {
+      if (tile.used < oldest) {
+        oldest = tile.used;
+        oldestKey = key;
       }
-      const dx = cell.sx / cell.w - x;
-      const dz = cell.sz / cell.w - z;
-      if (dx * dx + dz * dz > limit) this.cells.delete(key);
     }
+    if (oldestKey) this.tiles.delete(oldestKey);
   }
 
   /**
-   * Rut under a world point: how deep, how high the lip is, and where the
-   * groove's centre is. Returns a shared record — read it immediately.
+   * Rasterise one contact patch into the world grid. A cell keeps the deeper of
+   * what is already there and what this pass presses, capped per surface, so
+   * repeat passes deepen a track up to its limit and never dig a crater.
+   */
+  _stampTiles(x, z, yaw, width, channel, side, key) {
+    const limit = RUT_LIMITS[key] || RUT_LIMITS.hardpack;
+    const depth = Math.min(channel.x, limit.depth / MAX_STAMP_DEPTH);
+    const berm = Math.min(channel.w, limit.berm / (MAX_STAMP_DEPTH * LIP_SCALE));
+    if (depth < 0.004 && berm < 0.004) return;
+
+    const wet = channel.y;
+    const snow = channel.z;
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const halfW = Math.max(0.25, width) * 0.5;
+    const halfL = STAMP_LENGTH * 0.5;
+    const radius = Math.max(halfW, halfL);
+    const minX = x - radius;
+    const maxX = x + radius;
+    const minZ = z - radius;
+    const maxZ = z + radius;
+
+    for (let tz = Math.floor(minZ / TILE_SIZE); tz <= Math.floor(maxZ / TILE_SIZE); tz += 1) {
+      for (let tx = Math.floor(minX / TILE_SIZE); tx <= Math.floor(maxX / TILE_SIZE); tx += 1) {
+        const tile = this._tile(tx, tz, true);
+        const data = tile.data;
+        const baseX = tx * TILE_SIZE;
+        const baseZ = tz * TILE_SIZE;
+        const col0 = Math.max(0, Math.floor((minX - baseX) / TILE_CELL));
+        const col1 = Math.min(TILE_RES - 1, Math.ceil((maxX - baseX) / TILE_CELL));
+        // Row 0 sits on the tile's high-z edge, matching the blit quad's UVs.
+        const row0 = Math.max(0, Math.floor((baseZ + TILE_SIZE - maxZ) / TILE_CELL));
+        const row1 = Math.min(TILE_RES - 1, Math.ceil((baseZ + TILE_SIZE - minZ) / TILE_CELL));
+
+        for (let row = row0; row <= row1; row += 1) {
+          const dz = baseZ + TILE_SIZE - (row + 0.5) * TILE_CELL - z;
+          for (let col = col0; col <= col1; col += 1) {
+            const dx = baseX + (col + 0.5) * TILE_CELL - x;
+            // Contact patch space: px across the tyre, py along it.
+            const px = (dx * cos - dz * sin) / halfW;
+            const py = (dx * sin + dz * cos) / halfL;
+            const r = Math.hypot(px, py);
+            if (r > 1) continue;
+
+            const dish = 1 - smoothstep(0.16, 0.92, r);
+            const o = (row * TILE_RES + col) * 4;
+            const d8 = Math.round(clamp01(depth * dish) * 255);
+            if (d8 > data[o]) {
+              data[o] = d8;
+              if (wet > 0) data[o + 1] = Math.round(clamp01(wet * dish) * 255);
+              if (snow > 0) data[o + 2] = Math.round(clamp01(snow * dish) * 255);
+            }
+
+            if (berm > 0.004) {
+              // Soil is heaped off the outside shoulder and thrown rearward.
+              const lr = Math.hypot(px - 0.11 * side, py - 0.2);
+              let lip = smoothstep(0.34, 0.6, lr) * (1 - smoothstep(0.74, 1, lr));
+              lip *= 1 + 0.35 * clamp01(px * side);
+              lip *= 0.45 + 0.8 * smoothstep(-0.75, 0.9, py - 0.2);
+              const l8 = Math.round(clamp01(berm * lip) * 255);
+              if (l8 > data[o + 3]) data[o + 3] = l8;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** The grid cell under a cell coordinate, as a shared { tile, offset } record. */
+  _lookupCell(gx, gz) {
+    const tx = Math.floor(gx / TILE_RES);
+    const tz = Math.floor(gz / TILE_RES);
+    const tile = this.tiles.get(this._tileKey(tx, tz));
+    if (!tile) return null;
+    const col = gx - tx * TILE_RES;
+    const row = TILE_RES - 1 - (gz - tz * TILE_RES);
+    const ref = this._cellRef;
+    ref.tile = tile;
+    ref.o = (row * TILE_RES + col) * 4;
+    return ref;
+  }
+
+  /**
+   * Rut under a world point, bilinearly from the world grid: how deep the
+   * groove is and how high its shoulder stands, both as 0-1 channels of
+   * MAX_STAMP_DEPTH. Returns a shared record — read it immediately.
    */
   sampleRut(x, z, out = this._sample) {
-    out.x = 0;
-    out.z = 0;
+    out.x = x;
+    out.z = z;
     out.depth = 0;
     out.lip = 0;
     out.found = false;
-    if (this.cells.size === 0) return out;
+    if (this.tiles.size === 0) return out;
 
-    const cs = RUT_CELL;
-    const cx = Math.floor(x / cs);
-    const cz = Math.floor(z / cs);
-    const inv = 1 / (2 * (cs * 1.15) * (cs * 1.15));
-    let weightSum = 0;
-    let ax = 0;
-    let az = 0;
+    // Cell centres sit half a cell in, so the bilinear grid is shifted.
+    const ux = x / TILE_CELL - 0.5;
+    const uz = z / TILE_CELL - 0.5;
+    const gx = Math.floor(ux);
+    const gz = Math.floor(uz);
+    const fx = ux - gx;
+    const fz = uz - gz;
 
-    for (let ox = -2; ox <= 2; ox += 1) {
-      for (let oz = -2; oz <= 2; oz += 1) {
-        const cell = this.cells.get(this._cellKey(cx + ox, cz + oz));
-        if (!cell || cell.d <= 0.01 || cell.w <= 0) continue;
-        const dx = (cx + ox + 0.5) * cs - x;
-        const dz = (cz + oz + 0.5) * cs - z;
-        const falloff = Math.exp(-(dx * dx + dz * dz) * inv);
-        const w = cell.d * falloff;
-        if (w < 0.004) continue;
-        if (w > out.depth) out.depth = w;
-        const lip = cell.l * falloff;
-        if (lip > out.lip) out.lip = lip;
-        ax += (cell.sx / cell.w) * w;
-        az += (cell.sz / cell.w) * w;
-        weightSum += w;
+    let depth = 0;
+    let lip = 0;
+    for (let i = 0; i < 2; i += 1) {
+      const wi = i ? fx : 1 - fx;
+      if (wi <= 0) continue;
+      for (let j = 0; j < 2; j += 1) {
+        const w = wi * (j ? fz : 1 - fz);
+        if (w <= 0) continue;
+        const ref = this._lookupCell(gx + i, gz + j);
+        if (!ref) continue;
+        const data = ref.tile.data;
+        depth += (data[ref.o] / 255) * w;
+        lip += (data[ref.o + 3] / 255) * w;
       }
     }
 
-    if (weightSum > 0) {
-      out.x = ax / weightSum;
-      out.z = az / weightSum;
-      out.found = true;
-    }
+    out.depth = depth;
+    out.lip = lip;
+    out.found = depth > 0.01;
     return out;
   }
 
-  _scissorToStamp(stamp) {
+  /** Scissor the render target to a square of world ground around a point. */
+  _scissorWorld(cx, cz, half) {
     const size = this.rtSize;
-    const half = 0.5 * Math.max(stamp.scale.x, stamp.scale.y) + 0.35;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
 
     for (let c = 0; c < 4; c += 1) {
-      const px = stamp.position.x + (c === 0 || c === 3 ? -half : half);
-      const pz = stamp.position.z + (c === 0 || c === 1 ? -half : half);
-      const projected = this._tmpVec.set(px, stamp.position.y, pz).project(this.stampCamera);
+      const px = cx + (c === 0 || c === 3 ? -half : half);
+      const pz = cz + (c === 0 || c === 1 ? -half : half);
+      const projected = this._tmpVec.set(px, 0, pz).project(this.stampCamera);
       const sx = (projected.x * 0.5 + 0.5) * size;
       const sy = (projected.y * 0.5 + 0.5) * size;
       if (sx < minX) minX = sx;
@@ -1340,7 +1540,8 @@ export class RutSystem {
     if (this.ribbons) this.ribbons.forEach((trail) => trail.clear());
     if (this.lipRibbons) this.lipRibbons.forEach((trail) => trail.clear());
     if (this.remoteTrail) this.remoteTrail.clear();
-    this.cells.clear();
+    this.tiles.clear();
+    this._lastValid.fill(false);
     this._carried.fill(0);
     this._outbox = [];
   }
@@ -1352,7 +1553,8 @@ export class RutSystem {
       windowSize: this.windowSize,
       texelsPerMetre: this.rtSize ? this.rtSize / this.windowSize : 0,
       windowOrigin: [this.origin.x, this.origin.y],
-      cells: this.cells.size,
+      tiles: this.tiles.size,
+      tileMemoryKB: Math.round((this.tiles.size * TILE_RES * TILE_RES * 4) / 1024),
       patch: this.patchMesh ? this.patchMesh.visible : false,
       patchVerts: this._patchVerts ? this._patchVerts * this._patchVerts : 0,
       ribbonCount: this.ribbons ? this.ribbons.length : 0,
